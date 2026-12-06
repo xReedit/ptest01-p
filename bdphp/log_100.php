@@ -134,9 +134,59 @@
         
         case '301': //new recetas
             $list = $_POST['list'];
-            // recorrer el list
+
+            // combos (migracion 093): filas viene_de '4' = plato de carta dentro de este plato.
+            // Se validan TODAS antes de guardar: si una no vale, no se guarda nada de la lista.
+            $combo_platos = array();
             foreach ($list as $item) {
-                if ($item['new'] == 1 && $item['borrado'] == 0) {
+                if ($item['new'] == 1 && $item['borrado'] == 0 && (string)$item['viene_de'] === '4') {
+                    $combo_platos[] = $item;
+                }
+            }
+            if (count($combo_platos) > 0) {
+                $sqlValida = "SELECT fn_combo_ref_valido(c.iditem, r.iditem) AS valido
+                    FROM item c
+                    INNER JOIN item r ON r.iditem = ? AND r.idorg = c.idorg AND r.idsede = c.idsede AND r.estado = 0
+                    WHERE c.iditem = ? AND c.idorg = ? AND c.idsede = ?";
+                foreach ($combo_platos as $item) {
+                    $idcombo = intval($item['iditem']);
+                    $idref = intval(isset($item['iditem_ref']) ? $item['iditem_ref'] : 0);
+                    $cant = is_numeric($item['cantidad']) ? (float)$item['cantidad'] : 0;
+                    $valido = 0;
+                    if ($idcombo > 0 && $idref > 0 && $cant > 0) {
+                        $bd->prepare($sqlValida);
+                        $bd->bindParams('iiii', $idref, $idcombo, $g_ido, $g_idsede);
+                        $bd->stmt->execute();
+                        $valido = (int)$bd->fetchColumn();
+                    }
+                    if ($valido !== 1) {
+                        echo json_encode(array('success' => false, 'error' => 'Ese plato no se puede usar dentro de este combo'));
+                        exit;
+                    }
+                }
+            }
+
+            // recorrer el list
+            $platos_fallidos = array(); // INSERT de plato de carta que fallo despues de validar
+            foreach ($list as $item) {
+                if ($item['new'] == 1 && $item['borrado'] == 0 && (string)$item['viene_de'] === '4') {
+                    // plato de carta: solo iditem_ref; porcion/producto/subreceta en 0 (el trigger restaurar_stock no los toca)
+                    $sqlPlato = "insert into item_ingrediente (descripcion, cantidad, costo, iditem, idporcion, idproducto_stock, idsubreceta, viene_de, necesario, und_medida, cantidad_show, iditem_ref)
+                        values (?, ?, ?, ?, 0, 0, 0, '4', ?, 'UND', ?, ?)";
+                    $pDes = (string)$item['descripcion'];
+                    $pCant = (float)$item['cantidad'];
+                    $pCosto = (string)(is_numeric($item['costo']) ? $item['costo'] : '0');
+                    $pIditem = intval($item['iditem']);
+                    $pNecesario = $item['necesario'] == 1 ? '1' : '0';
+                    $pCantShow = (string)$item['cantidad_show'];
+                    $pRef = intval($item['iditem_ref']);
+                    $bd->prepare($sqlPlato);
+                    $bd->bindParams('sdsissi', $pDes, $pCant, $pCosto, $pIditem, $pNecesario, $pCantShow, $pRef);
+                    if (!$bd->stmt->execute()) {
+                        error_log('log_100.php op=301 plato de carta iditem=' . $pIditem . ' ref=' . $pRef . ': ' . $bd->stmt->error);
+                        $platos_fallidos[] = $pDes;
+                    }
+                } else if ($item['new'] == 1 && $item['borrado'] == 0) {
                     $idsubreceta = isset($item['idsubreceta']) ? intval($item['idsubreceta']) : 0;
                     $sql = "insert into item_ingrediente (descripcion, cantidad, costo, iditem, idporcion, idproducto_stock, idsubreceta, viene_de, necesario, und_medida, cantidad_show) values ";
                     $sql .= "('".$item['descripcion']."', ".$item['cantidad'].", ".$item['costo'].", ".$item['iditem'].", ".$item['idporcion'].", ".$item['idproducto_stock'].", ".$idsubreceta.", '".$item['viene_de']."', '".$item['necesario']. "', '" . $item['und_medida'] . "', '" . $item['cantidad_show'] . "');";
@@ -162,6 +212,12 @@
             require_once __DIR__ . '/costeo_recalculo.php';
             costeoRecalcularSeguro($bd, $g_idsede, 'receta');
 
+            if (count($platos_fallidos) > 0) {
+                // lo demas de la lista ya se guardo: pedir que recargue (reintentar duplicaria esas filas)
+                echo json_encode(array('success' => false, 'error' => 'No se pudo guardar el plato de carta "' . implode('", "', $platos_fallidos)
+                    . '". Lo demás de la receta sí se guardó: vuelva a abrir la receta y agregue ese plato otra vez.'));
+                break;
+            }
             echo 'ok';
             break;
 

@@ -25,6 +25,24 @@
 	$hora_now = date("H:i:s");
 	
 	/**
+	 * Combos (migracion 095): 1 si $idref (plato de carta) se puede usar como opcion de $idcombo.
+	 * Mismo filtro que log_combos.php?op=platos_autocomplete: los dos de la org/sede de la sesion,
+	 * plato activo (estado=0) y fn_combo_ref_valido (no el mismo, no otro combo).
+	 */
+	function xComboPlatoValido($bd, $idcombo, $idref, $ido, $idsede) {
+		if ($idcombo <= 0 || $idref <= 0) { return false; }
+		$bd->prepare("SELECT fn_combo_ref_valido(c.iditem, r.iditem) AS valido
+			FROM item c
+			INNER JOIN item r ON r.iditem = ? AND r.idorg = c.idorg AND r.idsede = c.idsede AND r.estado = 0
+			WHERE c.iditem = ? AND c.idorg = ? AND c.idsede = ?");
+		$_ido = intval($ido);
+		$_idsede = intval($idsede);
+		$bd->bindParams('iiii', $idref, $idcombo, $_ido, $_idsede);
+		$bd->stmt->execute();
+		return intval($bd->fetchColumn()) === 1;
+	}
+
+	/**
 	 * Valida y ajusta el rango de fechas para no exceder 3 meses (90 días)
 	 * Si el rango excede el máximo, ajusta la fecha inicial automáticamente
 	 * @param string $date1 Fecha inicial (formato Y-m-d)
@@ -387,6 +405,17 @@
 			$bd->xConsulta($sql);
 			break;
 		case 8:// subitems // guardar			
+			// combos (migracion 095): opcion que es un plato de carta -> validar antes de guardar (mismo filtro que el buscador)
+			$_idref = intval(isset($_POST['item']['iditem_ref']) ? $_POST['item']['iditem_ref'] : 0);
+			if ($_idref > 0 && !xComboPlatoValido($bd, intval($_POST['item']['iditem']), $_idref, $g_ido, $g_idsede)) {
+				echo json_encode(array('success' => false, 'error' => 'Ese plato no se puede usar dentro de este combo'));
+				exit;
+			}
+			// opcion plato: descuenta > 0 (0 haria que vender la opcion no baje el plato)
+			if ($_idref > 0 && !(floatval(isset($_POST['item']['descuenta']) ? $_POST['item']['descuenta'] : 0) > 0)) {
+				echo json_encode(array('success' => false, 'error' => 'Ponga cuántos platos descuenta esta opción (por ejemplo 1)'));
+				exit;
+			}
 			$arrItem=json_encode($_POST['item']);
 			$sql = "CALL procedure_guardar_subitem('".$arrItem."')";
 			$bd->xConsulta($sql);			
@@ -440,6 +469,7 @@
 		case 801: // subitems // load						
 			$sql = "select i.*, 
 				CASE 
+					WHEN i.iditem_ref > 0 THEN 'Plato'
 					WHEN i.idporcion > 0 THEN 'Porcion'
 					WHEN i.idproducto > 0 OR i.idproducto_stock > 0 THEN 'Producto'
 					WHEN i.idsubreceta > 0 THEN 'Subreceta'
@@ -463,6 +493,26 @@
 			break;
 		case 804: // subitems // save modificado
 			$arrItem=$_POST['item'];
+			// combos (migracion 095): si la fila es un plato de carta (dato de la BD, no del POST): validar
+			// y guardar cantidad 'ND' (su stock es el del plato; no se descuenta dos veces)
+			$bd->prepare("SELECT iditem, IFNULL(iditem_ref, 0) AS iditem_ref FROM item_subitem WHERE iditem_subitem = ?");
+			$_idsub = intval($arrItem['iditem_subitem']);
+			$bd->bindParams('i', $_idsub);
+			$bd->stmt->execute();
+			$_filaSub = $bd->fetchAll();
+			$_idref = $_filaSub ? intval($_filaSub[0]['iditem_ref']) : 0;
+			if ($_idref > 0) {
+				if (!xComboPlatoValido($bd, intval($_filaSub[0]['iditem']), $_idref, $g_ido, $g_idsede)) {
+					echo json_encode(array('success' => false, 'error' => 'Ese plato no se puede usar dentro de este combo'));
+					exit;
+				}
+				// opcion plato: descuenta > 0 (0 haria que vender la opcion no baje el plato)
+				if (!(floatval(isset($arrItem['descuenta']) ? $arrItem['descuenta'] : 1) > 0)) {
+					echo json_encode(array('success' => false, 'error' => 'Ponga cuántos platos descuenta esta opción (por ejemplo 1)'));
+					exit;
+				}
+				$arrItem['cantidad'] = 'ND';
+			}
 			$cantidad_descuenta = isset($arrItem['descuenta']) ? $arrItem['descuenta'] : 1;
 			$sql = "update item_subitem set descripcion = '".$arrItem['descripcion']."', cantidad = '".$arrItem['cantidad']."', descuenta = '".$cantidad_descuenta."', precio = '".$arrItem['precio']."' where iditem_subitem = ".$arrItem['iditem_subitem'];
 			$bd->xConsulta($sql);

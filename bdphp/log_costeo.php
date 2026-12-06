@@ -73,8 +73,8 @@
 						COUNT(*) AS n_ing,
 						ROUND(SUM(c.costo), 4) AS costo,
 						ROUND(SUM(c.costo_snapshot), 4) AS costo_receta,
-						SUM(c.costo <= 0 AND c.costo_origen NOT IN ('fijo', 'subreceta_parcial')) AS n_sin_costo,
-						SUM(c.costo_origen IN ('fijo', 'subreceta_parcial')) AS n_fijos,
+						SUM(c.costo <= 0 AND c.costo_origen NOT IN ('fijo', 'subreceta_parcial', 'plato_parcial')) AS n_sin_costo,
+						SUM(c.costo_origen IN ('fijo', 'subreceta_parcial', 'plato_parcial')) AS n_fijos,
 						SUM(c.costo_origen = 'manual') AS n_manual,
 						SUM(c.inconsistente) AS n_incons
 					FROM item i

@@ -21,6 +21,11 @@
 		exit;
 	}
 
+	// combos (migracion 095): igual que procedure_loadcarta_205_subitem, la opcion que es un plato de carta
+	// (iditem_ref > 0) sale con iditem_ref (numero: el trigger de venta solo lo lee si es entero), idporcion/idproducto/
+	// idsubreceta en 0 (las apps hacen idproducto.toString()) y cantidad = stock del plato. Las demas opciones salen igual.
+	// subitems va como texto JSON (no pasa por json_decode/encode de PHP): los numeros llegan como numeros a la app.
+	// ponytail: idcarta_combo = primera carta activa; si una sede vende el combo en 2 cartas con conteos distintos, la opción muestra el de la primera (el descuento sí usa la carta real).
 	$sql = "SELECT itcd.iditem,
 			CAST(CONCAT('[', GROUP_CONCAT(JSON_OBJECT(
 				'iditem_subitem_content', ic.iditem_subitem_content,
@@ -32,7 +37,7 @@
 				'show_cant_item', itcd.show_cant_item,
 				'iscontrolable', itcd.controlable,
 				'opciones', (
-					SELECT CAST(CONCAT('[', GROUP_CONCAT(JSON_OBJECT(
+					SELECT CAST(CONCAT('[', GROUP_CONCAT(JSON_MERGE_PATCH(JSON_OBJECT(
 						'iditem_subitem', isub.iditem_subitem,
 						'des', isub.descripcion,
 						'cantidad', IF(isub.idporcion > 0,
@@ -48,7 +53,17 @@
 						'idsubreceta', isub.idsubreceta,
 						'cantidad_porcion', isub.cantidad,
 						'descuenta', isub.descuenta
-					) ORDER BY isub.descripcion), ']') AS json)
+					), IF(isub.iditem_ref > 0, JSON_OBJECT(
+						'iditem_ref', isub.iditem_ref,
+						'idporcion', 0,
+						'idproducto', 0,
+						'idsubreceta', 0,
+						'cantidad', IFNULL(fn_stock_plato(isub.iditem_ref, (SELECT c.idcarta FROM item i0
+							INNER JOIN carta c ON c.idsede = i0.idsede AND c.estado = 0
+							WHERE i0.iditem = itcd.iditem
+								AND EXISTS (SELECT 1 FROM carta_lista cl WHERE cl.idcarta = c.idcarta AND cl.iditem = i0.iditem)
+							ORDER BY c.idcarta LIMIT 1)), 'ND')
+					), JSON_OBJECT())) ORDER BY isub.descripcion), ']') AS json)
 					FROM item_subitem isub
 					WHERE isub.iditem_subitem_content = ic.iditem_subitem_content AND isub.estado = 0
 				)

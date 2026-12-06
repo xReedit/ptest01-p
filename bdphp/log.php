@@ -3317,6 +3317,7 @@
 			// $sql= "SELECT iditem_ingrediente,iditem,descripcion,cantidad,costo, idporcion, necesario, idproducto_stock, viene_de, und_medida FROM item_ingrediente WHERE iditem=".$_POST['i']." AND estado=0 order by iditem_ingrediente";
 			// costo vivo por ingrediente (v_costeo_ingrediente, migraciones/costeo-recetas/001)
 			$sql= "SELECT ii.iditem_ingrediente,ii.iditem,ii.descripcion,ii.cantidad,ii.cantidad_show, ii.idporcion, ii.necesario, ii.idproducto_stock, IFNULL(ii.idsubreceta, 0) as idsubreceta, ii.viene_de, ii.und_medida,
+						IFNULL(ii.iditem_ref, 0) as iditem_ref,
 						ROUND(IFNULL(c.costo, ii.costo), 4) costo
 					FROM item_ingrediente ii
 					inner join item it on it.iditem = ii.iditem and it.idorg = ".(int)$g_ido."
