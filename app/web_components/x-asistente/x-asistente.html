@@ -1,0 +1,827 @@
+<!--
+	Asistente IA del POS: boton flotante + panel lateral de chat.
+	Plan: docs/superpowers/plans/2026-11-30-asistente-ia-pos.md (Task 8)  -  Deploy: plan/ASISTENTE-IA-DEPLOY.md
+	Backend: bdphp/log_asistente.php (op estado / mensaje / confirmar / cancelar / adjunto), POST JSON (adjunto: multipart), sobre {success, datos, error}.
+	Archivo (clip): Excel/CSV se lee aqui con SheetJS local 0.20.3 (app/web_components/xlsx, carga perezosa); foto/PDF la transcribe op=adjunto. Los dos van a op=mensaje como adjunto {nombre, texto}.
+	Se monta una vez en app/page/m_panel.html. Si op=estado no da activo, no se muestra nada (ni el boton).
+	Todo el JS vive dentro del componente (nada suelto en nivel superior: carga doble = registro doble).
+	Los textos del servidor y de la IA se pintan con textContent, nunca como HTML.
+-->
+<dom-module id="x-asistente">
+	<template>
+		<button type="button" id="btnAbrir" class="xasis-fab" hidden aria-label="Abrir asistente" title="Asistente" on-click="_abrir">
+			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
+		</button>
+
+		<section id="panel" class="xasis-panel" hidden role="dialog" aria-label="Asistente">
+			<header class="xasis-head">
+				<div class="xasis-head-tit">
+					<b>Asistente</b>
+					<span>Hago tareas por ti</span>
+				</div>
+				<button type="button" id="btnNueva" class="xasis-head-btn" title="Nueva conversación" on-click="_nueva">
+					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+					<span>Nueva conversación</span>
+				</button>
+				<button type="button" class="xasis-head-btn xasis-cerrar" aria-label="Cerrar" title="Cerrar" on-click="_cerrar">
+					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+				</button>
+			</header>
+
+			<div id="lista" class="xasis-lista" aria-live="polite"></div>
+
+			<div class="xasis-escribir">
+				<input type="file" id="archivo" hidden accept=".xlsx,.xls,.csv,.pdf,image/jpeg,image/png,image/webp" on-change="_archivoElegido">
+				<button type="button" id="btnClip" class="xasis-clip" aria-label="Subir archivo" title="Subir receta (Excel, foto o PDF)" on-click="_elegirArchivo">
+					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+				</button>
+				<input type="text" id="txt" class="xasis-input" maxlength="1000" autocomplete="off" placeholder="Escribe aquí..." on-keydown="_teclaTxt">
+				<button type="button" id="btnEnviar" class="xasis-enviar" aria-label="Enviar" title="Enviar" on-click="_enviarTxt">
+					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+				</button>
+			</div>
+
+			<footer class="xasis-pie">
+				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+				<a id="lnkSoporte" target="_blank" rel="noopener">Hablar con soporte</a>
+				<span id="txtSoporte"></span>
+			</footer>
+		</section>
+	</template>
+</dom-module>
+
+<style>
+	/* estilos globales con prefijo xasis- : los nodos del chat se crean por JS y no llevan la clase de alcance de Polymer */
+	/* pegado abajo; en venta rapida sube a 84px para no tapar [F10] Registrar pago (clase xasis-alto) */
+	/* z-index 100: debajo del fondo oscuro de los dialogos (paper-dialog, desde 101) para no tapar sus botones */
+	.xasis-fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 100; width: 56px; height: 56px; border-radius: 50%;
+		border: 0; background: #007bff; color: #fff; box-shadow: 0 4px 12px rgba(16, 24, 40, .25); cursor: pointer;
+		display: flex; align-items: center; justify-content: center; padding: 0; }
+	.xasis-fab[hidden], .xasis-panel[hidden] { display: none !important; }
+	x-asistente.xasis-alto .xasis-fab { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+	x-asistente.xasis-fuera .xasis-fab { display: none !important; } /* pantallas de cocina (KDS): sin chat */
+	.xasis-fab:hover { background: #0069d9; }
+	.xasis-fab svg { width: 28px; height: 28px; }
+	.xasis-fab svg, .xasis-panel svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+	.xasis-panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 1041; width: 380px; max-width: 100%;
+		display: flex; flex-direction: column; background: #fff; border-left: 1px solid #dddddd;
+		box-shadow: -4px 0 16px rgba(16, 24, 40, .12); font-size: 14px; color: #212529; box-sizing: border-box; }
+	.xasis-panel *, .xasis-panel *::before, .xasis-panel *::after { box-sizing: border-box; }
+	@media (max-width: 600px) {
+		.xasis-panel { left: 0; width: 100%; border-left: 0; }
+	}
+
+	.xasis-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 10px 16px; background: #fff0f5;
+		border-bottom: 1px solid #dddddd; flex: 0 0 auto; }
+	.xasis-head-tit { flex: 1 1 auto; min-width: 0; }
+	.xasis-head-tit b { display: block; font-size: 16px; font-weight: 600; }
+	.xasis-head-tit span { display: block; font-size: 11px; color: #6c757d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.xasis-head-btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 10px;
+		border: 1px solid #dddddd; border-radius: 8px; background: #fff; color: #212529; font-size: 12px; font-weight: 600; cursor: pointer; }
+	.xasis-head-btn:hover { background: #f8fafc; }
+	.xasis-head-btn svg { width: 16px; height: 16px; }
+	.xasis-cerrar { width: 40px; padding: 0; justify-content: center; }
+	.xasis-cerrar svg { width: 20px; height: 20px; }
+
+	.xasis-lista { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 14px 12px; background: #f8fafc;
+		display: flex; flex-direction: column; gap: 10px; -webkit-overflow-scrolling: touch; }
+	.xasis-lista > * { flex: 0 0 auto; } /* sin esto la tarjeta (overflow:hidden) se encoge a 0 dentro de la columna con scroll */
+	.xasis-msg { max-width: 88%; padding: 9px 12px; border-radius: 12px; line-height: 1.4; white-space: pre-wrap;
+		word-wrap: break-word; overflow-wrap: anywhere; }
+	.xasis-yo { align-self: flex-end; background: #007bff; color: #fff; border-bottom-right-radius: 4px; }
+	.xasis-bot { align-self: flex-start; background: #fff; border: 1px solid #e5e7eb; border-bottom-left-radius: 4px; }
+	.xasis-error { align-self: flex-start; background: #eceff1; color: #495057; border: 1px solid #dee2e6; border-bottom-left-radius: 4px; }
+	.xasis-escribiendo { align-self: flex-start; color: #6c757d; font-size: 12px; font-style: italic; padding: 2px 4px; }
+
+	.xasis-opciones, .xasis-enlaces { align-self: flex-start; display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+	.xasis-opcion { min-height: 44px; padding: 8px 14px; border: 1px solid #007bff; border-radius: 22px; background: #fff;
+		color: #007bff; font-size: 14px; font-weight: 600; cursor: pointer; text-align: left; max-width: 100%; word-wrap: break-word; overflow-wrap: anywhere; }
+	.xasis-opcion:hover:not([disabled]) { background: #edf2ff; }
+	.xasis-opcion[disabled] { border-color: #dddddd; color: #adb5bd; cursor: default; }
+	.xasis-opcion.elegida { background: #007bff; border-color: #007bff; color: #fff; }
+	.xasis-opciones-ayuda { flex-basis: 100%; font-size: 12px; color: #6c757d; }
+	.xasis-opcion-listo { border-color: #28a745; color: #28a745; font-weight: 600; }
+	.xasis-opcion-listo:hover:not([disabled]) { background: #eaf7ee; }
+
+	.xasis-card { align-self: stretch; display: block; background: #fff; border: 1px solid #edf0f2; border-radius: 12px;
+		overflow: hidden; box-shadow: 0 1px 2px rgba(16, 24, 40, .04); }
+	.xasis-card-head { padding: 10px 12px; background: #fff0f5; border-bottom: 1px solid #edf0f2; }
+	.xasis-card-head small { display: block; font-size: 10px; font-weight: 600; color: #6c757d; text-transform: uppercase; letter-spacing: .04em; }
+	.xasis-card-head b { display: block; font-size: 15px; font-weight: 600; }
+	.xasis-card-body { padding: 10px 12px; }
+	.xasis-fila { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid #edf0f2; }
+	.xasis-fila:last-child { border-bottom: 0; }
+	.xasis-fila span { flex: 0 0 38%; color: #6c757d; font-size: 12px; padding-top: 1px; }
+	.xasis-fila b { flex: 1 1 auto; min-width: 0; font-weight: 600; word-wrap: break-word; overflow-wrap: anywhere; }
+	.xasis-avisos { margin: 8px 0 0; padding: 8px 10px; background: #fff7ed; border-left: 3px solid #f59e0b; border-radius: 6px;
+		font-size: 12px; list-style: none; }
+	.xasis-avisos li + li { margin-top: 4px; }
+	.xasis-campo { display: block; margin-top: 10px; }
+	.xasis-campo span { display: block; margin-bottom: 4px; font-size: 11px; font-weight: 600; color: #6c757d; }
+	.xasis-campo input { width: 100%; height: 44px; padding: 0 10px; border: 1px solid #cdcdcd; border-radius: 8px; font-size: 15px; }
+	.xasis-card-foot { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #edf0f2; background: #f8fafc; }
+	.xasis-card-foot button { flex: 1 1 0; min-height: 44px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+	.xasis-crear { border: 0; background: #28a745; color: #fff; }
+	.xasis-crear[disabled] { background: #8fd19e; cursor: default; }
+	.xasis-cambiar { border: 1px solid #dddddd; background: #fff; color: #212529; }
+	.xasis-cambiar[disabled] { color: #adb5bd; cursor: default; }
+	.xasis-card-estado { padding: 8px 12px; border-top: 1px solid #edf0f2; font-size: 12px; font-weight: 600; color: #6c757d; background: #f8fafc; }
+	.xasis-card-estado.hecho { color: #28a745; }
+
+	.xasis-escribir { flex: 0 0 auto; display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #dddddd; background: #fff; }
+	.xasis-input { flex: 1 1 auto; min-width: 0; height: 46px; padding: 0 12px; border: 1px solid #cdcdcd; border-radius: 23px; font-size: 15px; }
+	.xasis-input:focus { outline: none; border-color: #007bff; }
+	.xasis-input[disabled] { background: #f5f6f8; }
+	.xasis-enviar { flex: 0 0 46px; height: 46px; border: 0; border-radius: 50%; background: #007bff; color: #fff; cursor: pointer;
+		display: flex; align-items: center; justify-content: center; padding: 0; }
+	.xasis-enviar[disabled] { background: #9ec5fe; cursor: default; }
+	.xasis-enviar svg { width: 20px; height: 20px; }
+	.xasis-clip { flex: 0 0 46px; height: 46px; border: 1px solid #cdcdcd; border-radius: 50%; background: #fff; color: #495057; cursor: pointer;
+		display: flex; align-items: center; justify-content: center; padding: 0; }
+	.xasis-clip:hover:not([disabled]) { background: #f8fafc; border-color: #007bff; color: #007bff; }
+	.xasis-clip[disabled] { color: #adb5bd; cursor: default; }
+	.xasis-clip svg { width: 20px; height: 20px; }
+	/* burbuja del usuario con archivo: icono + nombre (el contenido no se muestra) */
+	.xasis-adj { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+	.xasis-adj svg { flex: 0 0 18px; width: 18px; height: 18px; }
+	.xasis-adj span { min-width: 0; overflow-wrap: anywhere; }
+	.xasis-adj + div { margin-top: 6px; }
+
+	.xasis-pie { flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+		border-top: 1px solid #edf0f2; background: #fff; font-size: 12px; color: #6c757d; }
+	.xasis-pie svg { width: 14px; height: 14px; }
+	.xasis-pie a { color: #007bff; font-weight: 600; text-decoration: none; cursor: pointer; }
+	.xasis-pie a:hover { text-decoration: underline; }
+	.xasis-pie span { font-variant-numeric: tabular-nums; }
+</style>
+
+<script>
+(function () {
+	// una sola vez aunque el import se cargue dos veces
+	if (window.__xAsistenteRegistrado) { return; }
+	window.__xAsistenteRegistrado = true;
+
+	Polymer({
+		is: 'x-asistente',
+
+		properties: {
+			// endpoint relativo a app/page/m_panel.html, donde se monta el componente
+			url: { type: String, value: '../../bdphp/log_asistente.php' },
+			// SheetJS 0.20.3 copiado en el repo (0.18.5 tiene CVE-2023-30533 y CVE-2024-22363); relativo a m_panel.html
+			xlsxUrl: { type: String, value: '../web_components/xlsx/xlsx.full.min.js' },
+			// no hay numero de soporte en el POS: constante (confirmar antes de prod, ver plan/ASISTENTE-IA-DEPLOY.md)
+			soporteTexto: { type: String, value: '924 997 492' },
+			soporteWsp: { type: String, value: '51924997492' }
+		},
+
+		created: function () {
+			this._idconv = null;     // conversacion en memoria: se pierde al recargar
+			this._acciones = [];
+			this._ocupado = false;
+			this._vista = null;      // tarjeta de vista previa pendiente {idaccion, el}
+		},
+
+		attached: function () {
+			if (this._iniciado) { return; }
+			this._iniciado = true;
+			this.$.lnkSoporte.href = 'https://wa.me/' + this.soporteWsp;
+			this.$.txtSoporte.textContent = this.soporteTexto;
+			this._onTeclaDoc = this._teclaDoc.bind(this);
+			document.addEventListener('keydown', this._onTeclaDoc);
+			this._onRuta = this._verRuta.bind(this);
+			window.addEventListener('hashchange', this._onRuta);
+			this._verRuta();
+
+			this._estado(0);
+		},
+
+		// jQuery llega con <script async> en m_panel.html: se espera un poco si aun no esta
+		_estado: function (intento) {
+			var self = this;
+			if (!window.jQuery) {
+				if (intento < 100) { setTimeout(function () { self._estado(intento + 1); }, 300); }
+				return;
+			}
+			this._post('estado', {}).then(function (r) {
+				if (r.ok && r.datos && r.datos.activo === true) {
+					self._acciones = Array.isArray(r.datos.acciones) ? r.datos.acciones : [];
+					self.$.btnAbrir.hidden = false;
+				}
+			});
+		},
+
+		detached: function () {
+			if (this._onTeclaDoc) { document.removeEventListener('keydown', this._onTeclaDoc); }
+			if (this._onRuta) { window.removeEventListener('hashchange', this._onRuta); }
+		},
+
+		// en la zona de despacho (KDS, las 2 vistas) no va el boton del chat: es pantalla de cocina
+		_verRuta: function () {
+			this.classList.toggle('xasis-fuera', /^#\/zona_despacho/.test(window.location.hash));
+			this.classList.toggle('xasis-alto', /^#\/venta_rapida/.test(window.location.hash));
+		},
+
+		// ---------------- servidor ----------------
+		// resuelve siempre {ok, datos, error}; nunca rechaza
+		_post: function (op, body) {
+			return this._pedir(op, { contentType: 'application/json', data: JSON.stringify(body || {}) });
+		},
+
+		// subida de un archivo (op=adjunto): multipart, sin que jQuery toque el FormData
+		_postForm: function (op, fd) {
+			return this._pedir(op, { data: fd, processData: false, contentType: false });
+		},
+
+		_pedir: function (op, opciones) {
+			var self = this;
+			return new Promise(function (resolve) {
+				$.ajax($.extend({ type: 'POST', url: self.url + '?op=' + op, dataType: 'json', timeout: 70000 }, opciones)).done(function (r) {
+					if (!r || typeof r !== 'object') { return resolve({ ok: false, error: 'Tu sesión terminó. Vuelve a entrar.' }); }
+					if (r.success) { return resolve({ ok: true, datos: r.datos }); }
+					resolve({ ok: false, error: r.error || 'Algo salió mal. Intenta de nuevo.' });
+				}).fail(function (xhr, estado) {
+					var e = 'Algo salió mal. Intenta de nuevo.', red = false;
+					if (xhr && (xhr.status === 401 || xhr.status === 403 || (estado === 'parsererror' && xhr.status !== 200))) {
+						e = 'Tu sesión terminó. Vuelve a entrar.';
+					} else if (estado === 'timeout') {
+						e = 'Se demoró mucho. Intenta de nuevo.'; red = true;
+					} else if (!xhr || xhr.status === 0) {
+						e = 'No hay conexión. Revisa tu internet e intenta de nuevo.'; red = true;
+					} else if (xhr.status >= 500 || (xhr.status === 200 && estado === 'parsererror')) {
+						// nginx corta a los 60 s (504) o PHP esta lleno (502/503): pudo hacerse o no
+						e = 'El sistema no respondió a tiempo. Intenta de nuevo.'; red = true;
+					}
+					resolve({ ok: false, error: e, red: red });
+				});
+			});
+		},
+
+		// ---------------- panel ----------------
+		_abrir: function () {
+			this.$.panel.hidden = false;
+			this.$.btnAbrir.hidden = true;
+			// con el panel abierto la pagina de atras no scrollea: si no, se ven dos barras (la del chat y la de la pagina)
+			this._overflowPrev = document.documentElement.style.overflow;
+			document.documentElement.style.overflow = 'hidden';
+			if (!this.$.lista.children.length) { this._saludo(); }
+			this._bajar();
+			if (!this._ocupado) { this.$.txt.focus(); }
+		},
+
+		_cerrar: function () {
+			this.$.panel.hidden = true;
+			this.$.btnAbrir.hidden = false;
+			document.documentElement.style.overflow = this._overflowPrev || '';
+			this.$.btnAbrir.focus();
+		},
+
+		_teclaDoc: function (e) {
+			if ((e.key === 'Escape' || e.keyCode === 27) && !this.$.panel.hidden) { this._cerrar(); }
+		},
+
+		_saludo: function () {
+			// botones para empezar: solo tareas que este usuario puede hacer, en orden de uso; el texto del boton se envia tal cual
+			var que = { agregar_plato: 'Agregar un plato a la carta', crear_usuario: 'Crear un usuario',
+				agregar_producto_almacen: 'Cargar productos al almacén', armar_receta: 'Armar la receta de un plato',
+				cambiar_accesos_usuario: 'Cambiar los accesos de un usuario', costo_adicional: 'Cobrar taper o delivery',
+				inventario: 'Hacer un inventario', distribucion: 'Pasar productos entre almacenes',
+				datos_impresion: 'Cambiar la letra o el pie del ticket', asignar_impresora: 'Cambiar dónde imprime cada sección',
+				encuestas: 'Crear una encuesta', centro_logistico: '¿Cómo funciona el Centro Logístico?',
+				porcionar: 'Porcionar (ej. 10 pollos a octavos)' };
+			var acc = this._acciones;
+			// ponytail: tope de 6 botones para no llenar el panel; el resto se pide escribiendo
+			var ops = Object.keys(que).filter(function (a) { return acc.indexOf(a) !== -1; }).slice(0, 6)
+				.map(function (a) { return que[a]; });
+			ops.push('Tengo una duda del sistema');
+			this._burbuja('bot', 'Hola. Dime qué necesitas y lo hago por ti, o elige una opción:');
+			this._opciones(ops, false);
+		},
+
+		_nueva: function () {
+			if (this._ocupado) { return; }
+			if (this._vista) { this._post('cancelar', { idaccion: this._vista.idaccion }); }
+			this._vista = null;
+			this._idconv = null;
+			this.$.lista.innerHTML = '';
+			this.$.txt.value = '';
+			this.$.txt.placeholder = 'Escribe aquí...';
+			this._saludo();
+			this.$.txt.focus();
+		},
+
+		// ---------------- escribir ----------------
+		_teclaTxt: function (e) {
+			if (e.key === 'Enter' || e.keyCode === 13) { e.preventDefault(); this._enviarTxt(); }
+		},
+
+		_enviarTxt: function () {
+			var t = this.$.txt.value.trim();
+			if (!t || this._ocupado) { return; }
+			this.$.txt.value = '';
+			this._enviar(t);
+		},
+
+		_enviar: function (texto) {
+			this._antesDeEnviar();
+			this._burbuja('yo', texto);
+			this._ocupar(true);
+			this._mandar({ texto: texto }, texto);
+		},
+
+		_antesDeEnviar: function () {
+			this.$.txt.placeholder = 'Escribe aquí...';
+			// escribir otra cosa deja sin efecto la vista previa abierta (si no, se podria crear lo de antes)
+			if (this._vista) {
+				this._post('cancelar', { idaccion: this._vista.idaccion });
+				this._cerrarTarjeta(this._vista.el, 'Sin crear', false);
+				this._vista = null;
+			}
+			// solo vale el grupo de opciones del ultimo turno
+			var viejas = this.$.lista.querySelectorAll('.xasis-opciones:not(.usadas)');
+			for (var j = 0; j < viejas.length; j++) {
+				viejas[j].classList.add('usadas');
+				var bs = viejas[j].querySelectorAll('button');
+				for (var k = 0; k < bs.length; k++) { bs[k].disabled = true; }
+			}
+		},
+
+		// op=mensaje con el panel ya ocupado. reintento = texto que vuelve al campo si falla
+		_mandar: function (body, reintento) {
+			var self = this;
+			if (this._idconv) { body.idconversacion = this._idconv; }
+			this._post('mensaje', body).then(function (r) {
+				self._ocupar(false);
+				if (!r.ok) {
+					self._burbuja('error', r.error);
+					if (!self.$.txt.value && reintento) { self.$.txt.value = reintento; } // para reintentar sin volver a escribir
+					return;
+				}
+				var d = r.datos || {};
+				if (d.idconversacion) { self._idconv = d.idconversacion; }
+				if (d.texto) { self._burbuja('bot', d.texto); }
+				if (Array.isArray(d.enlaces) && d.enlaces.length) { self._enlaces(d.enlaces); }
+				if (Array.isArray(d.opciones) && d.opciones.length) { self._opciones(d.opciones, d.varias === true); }
+				var foco = (d.vista_previa && d.vista_previa.idaccion) ? self._tarjeta(d.vista_previa) : null;
+				self._bajar();
+				(foco || self.$.txt).focus();
+			});
+		},
+
+		// mientras responde: "Escribiendo..." (u otro aviso), input y botones del chat bloqueados.
+		// Ya ocupado, solo cambia el aviso (al pasar de "Leyendo el archivo…" a "Escribiendo…")
+		_ocupar: function (si, aviso) {
+			if (si && this._ocupado && this._escribiendo) {
+				this._escribiendo.textContent = aviso || 'Escribiendo…';
+				return;
+			}
+			this._ocupado = si;
+			this.$.txt.disabled = si;
+			this.$.btnEnviar.disabled = si;
+			this.$.btnClip.disabled = si;
+			var ops = this.$.lista.querySelectorAll('.xasis-opciones:not(.usadas) .xasis-opcion');
+			for (var i = 0; i < ops.length; i++) { ops[i].disabled = si; }
+			this.$.btnNueva.disabled = si;
+			if (this._vista && !this._vista.creando) {
+				var bts = this._vista.el.querySelectorAll('.xasis-card-foot button');
+				for (var b = 0; b < bts.length; b++) { bts[b].disabled = si; }
+			}
+			if (si) {
+				this._escribiendo = this._nodo('div', 'xasis-escribiendo', aviso || 'Escribiendo…');
+				this.$.lista.appendChild(this._escribiendo);
+				this._bajar();
+			} else if (this._escribiendo) {
+				if (this._escribiendo.parentNode) { this._escribiendo.parentNode.removeChild(this._escribiendo); }
+				this._escribiendo = null;
+			}
+		},
+
+		// ---------------- archivo (receta en Excel, foto o PDF) ----------------
+		// Elegir el archivo lo manda de una vez, con lo que haya escrito en el campo (o "Arma la receta de este archivo").
+		// Excel/CSV: se lee AQUI y va como texto en op=mensaje (adjunto = {nombre, texto}).
+		// Foto/PDF: op=adjunto lo transcribe en el servidor y devuelve el texto; luego sigue igual que el Excel.
+		_elegirArchivo: function () {
+			if (this._ocupado) { return; }
+			this.$.archivo.value = '';
+			this.$.archivo.click();
+		},
+
+		_archivoElegido: function () {
+			var self = this, file = this.$.archivo.files && this.$.archivo.files[0];
+			this.$.archivo.value = ''; // asi se puede volver a elegir el mismo archivo
+			if (!file || this._ocupado) { return; }
+			var tipo = this._tipoArchivo(file);
+			if (!tipo) { this._burbuja('error', 'Solo puedo leer fotos (JPG, PNG o WEBP), PDF o Excel.'); return; }
+			if (file.size > 8 * 1024 * 1024) { this._burbuja('error', 'El archivo pasa de 8 MB.'); return; }
+
+			var escrito = this.$.txt.value.trim();
+			var nombre = this._nombreArchivo(file.name);
+			this.$.txt.value = '';
+			this._antesDeEnviar();
+			this._burbujaArchivo(tipo, nombre, escrito);
+			this._ocupar(true, 'Leyendo el archivo…');
+
+			var leer = tipo === 'excel' ? this._leerExcel(file)
+				: (tipo === 'csv' ? this._leerCsv(file) : this._transcribir(file));
+			leer.then(function (texto) {
+				self._ocupar(true, 'Escribiendo…');
+				self._mandar({ texto: escrito || 'Arma la receta de este archivo', adjunto: { nombre: nombre, texto: texto } }, escrito);
+			}, function (error) {
+				self._ocupar(false);
+				self._burbuja('error', typeof error === 'string' ? error : 'No pude leer el archivo. Intenta de nuevo.');
+				if (!self.$.txt.value && escrito) { self.$.txt.value = escrito; }
+				self.$.txt.focus();
+			});
+		},
+
+		// 'excel' | 'csv' | 'foto' | 'pdf' | null (por extension; el servidor revisa el tipo real de la foto/PDF)
+		_tipoArchivo: function (file) {
+			var ext = (String(file.name).match(/\.([a-z0-9]+)$/i) || ['', ''])[1].toLowerCase();
+			if (ext === 'xlsx' || ext === 'xls') { return 'excel'; }
+			if (ext === 'csv') { return 'csv'; }
+			if (ext === 'pdf' || file.type === 'application/pdf') { return 'pdf'; }
+			if (/^image\/(jpeg|png|webp)$/.test(file.type) || /^(jpe?g|png|webp)$/.test(ext)) { return 'foto'; }
+			return null;
+		},
+
+		// solo el nombre (el servidor rechaza carpetas y caracteres raros), hasta 100 letras conservando la extension
+		_nombreArchivo: function (n) {
+			n = String(n || 'archivo').replace(/[\x00-\x1f\x7f\/\\:*?"<>|`]/g, '_').trim() || 'archivo';
+			if (n.length > 100) {
+				var ext = (n.match(/\.[a-z0-9]{1,5}$/i) || [''])[0];
+				n = n.slice(0, 100 - ext.length) + ext;
+			}
+			return n;
+		},
+
+		// promesa que rechaza con un texto para el chat
+		_transcribir: function (file) {
+			var self = this, fd = new FormData();
+			fd.append('archivo', file, file.name);
+			if (this._idconv) { fd.append('idconversacion', this._idconv); }
+			return this._postForm('adjunto', fd).then(function (r) {
+				if (!r.ok) { throw r.error; }
+				var d = r.datos || {};
+				if (d.idconversacion) { self._idconv = d.idconversacion; }
+				if (!d.texto) { throw 'No pude leer el archivo. Prueba con una foto más nítida.'; }
+				return d.texto;
+			});
+		},
+
+		_leerBytes: function (file) {
+			return new Promise(function (ok, mal) {
+				var fr = new FileReader();
+				fr.onload = function () { ok(fr.result); };
+				fr.onerror = function () { mal('No pude abrir el archivo. Vuelve a elegirlo.'); };
+				fr.readAsArrayBuffer(file);
+			});
+		},
+
+		// SheetJS local (app/web_components/xlsx), cargado solo la primera vez que se sube un Excel
+		_xlsx: function () {
+			if (window.XLSX) { return Promise.resolve(window.XLSX); }
+			if (!window.__xAsisXlsx) {
+				var src = this.xlsxUrl;
+				window.__xAsisXlsx = new Promise(function (ok, mal) {
+					var s = document.createElement('script');
+					s.src = src;
+					s.async = true;
+					s.onload = function () { if (window.XLSX) { ok(window.XLSX); } else { mal(); } };
+					s.onerror = function () { mal(); };
+					document.head.appendChild(s);
+				}).catch(function () {
+					window.__xAsisXlsx = null; // si no cargo (corte de red): se puede reintentar
+					throw 'No pude abrir el Excel. Intenta de nuevo.';
+				});
+			}
+			return window.__xAsisXlsx;
+		},
+
+		// cada hoja a CSV con "Hoja: nombre", sin filas vacias
+		_leerExcel: function (file) {
+			var self = this;
+			return Promise.all([this._xlsx(), this._leerBytes(file)]).then(function (r) {
+				var XLSX = r[0], libro;
+				try { libro = XLSX.read(new Uint8Array(r[1]), { type: 'array' }); } catch (e) {
+					throw 'No pude leer ese Excel. Guárdalo de nuevo e intenta otra vez.';
+				}
+				return self._hojasATexto(libro.SheetNames.map(function (n) {
+					return { nombre: n, filas: XLSX.utils.sheet_to_csv(libro.Sheets[n], { blankrows: false }).split('\n') };
+				}));
+			});
+		},
+
+		// CSV: ya es texto. UTF-8; si trae letras rotas, es de Excel en Windows (cp1252)
+		_leerCsv: function (file) {
+			var self = this;
+			return this._leerBytes(file).then(function (buf) {
+				var t;
+				try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { t = new TextDecoder('windows-1252').decode(buf); }
+				return self._hojasATexto([{ nombre: file.name.replace(/\.csv$/i, ''), filas: t.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/) }]);
+			});
+		},
+
+		// [{nombre, filas[]}] -> texto de hasta 30000 letras; si no entra, se corta por filas completas y se avisa.
+		// Se llama dentro de un then: lanzar un texto = error en el chat
+		_hojasATexto: function (hojas) {
+			var MAX = 30000 - 60, partes = [], largo = 0, n = 0, cortado = false;
+			hojas.some(function (h) {
+				var filas = h.filas.filter(function (f) { return /[^,;\s"\x00-\x1f\x7f]/.test(f); }); // sin datos = vacia
+				if (!filas.length) { return false; }
+				var cab = (partes.length ? '\n' : '') + 'Hoja: ' + h.nombre;
+				if (largo + cab.length + 1 > MAX) { cortado = true; return true; }
+				partes.push(cab); largo += cab.length + 1;
+				return filas.some(function (f) {
+					if (largo + f.length + 1 > MAX) { cortado = true; return true; }
+					partes.push(f); largo += f.length + 1; n++;
+					return false;
+				});
+			});
+			if (!n) { throw 'El archivo está vacío.'; }
+			return partes.join('\n') + (cortado ? '\n(archivo cortado: solo las primeras ' + n + ' filas)' : '');
+		},
+
+		// burbuja del usuario: icono + nombre del archivo + lo que escribio (el contenido no se muestra)
+		_burbujaArchivo: function (tipo, nombre, escrito) {
+			var iconos = {
+				excel: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/>',
+				foto: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+				pdf: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>'
+			};
+			var n = this._nodo('div', 'xasis-msg xasis-yo');
+			var adj = this._nodo('div', 'xasis-adj');
+			// el icono es fijo (no viene del usuario); el nombre va por textContent
+			adj.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (iconos[tipo] || iconos.excel) + '</svg>';
+			adj.appendChild(this._nodo('span', '', nombre));
+			n.appendChild(adj);
+			if (escrito) { n.appendChild(this._nodo('div', '', escrito)); }
+			this.$.lista.appendChild(n);
+			this._bajar();
+		},
+
+		// ---------------- pintar ----------------
+		_nodo: function (tag, clase, texto) {
+			var n = document.createElement(tag);
+			if (clase) { n.className = clase; }
+			if (texto !== undefined && texto !== null) { n.textContent = String(texto); }
+			return n;
+		},
+
+		_burbuja: function (tipo, texto) {
+			var clase = tipo === 'yo' ? 'xasis-yo' : (tipo === 'error' ? 'xasis-error' : 'xasis-bot');
+			var n = this._nodo('div', 'xasis-msg ' + clase, tipo === 'bot' ? null : texto);
+			if (tipo === 'bot') {
+				// **negrita** del bot: trozos impares van en <b>, todo por textContent (nunca HTML)
+				String(texto == null ? '' : texto).split(/\*\*(.+?)\*\*/).forEach(function (t, i) {
+					if (!t) { return; }
+					if (i % 2) { var b = document.createElement('b'); b.textContent = t; n.appendChild(b); }
+					else { n.appendChild(document.createTextNode(t)); }
+				});
+			}
+			this.$.lista.appendChild(n);
+			this._bajar();
+		},
+
+		// botones bajo la respuesta: ruta '#/...' va a esa pantalla del POS; url 'https://...' abre otra pestaña
+		_enlaces: function (enlaces) {
+			// otra clase que .xasis-opciones: los enlaces no se apagan cuando llega el siguiente mensaje
+			var caja = this._nodo('div', 'xasis-enlaces');
+			enlaces.forEach(function (e) {
+				var ir = e.ruta || e.url || '';
+				if (!/^(#\/|https:\/\/)/.test(ir)) { return; }
+				var b = document.createElement('button');
+				b.type = 'button';
+				b.className = 'xasis-opcion';
+				b.textContent = e.texto;
+				b.addEventListener('click', function () {
+					if (e.ruta) { location.hash = e.ruta; } else { window.open(e.url, '_blank', 'noopener'); }
+				});
+				caja.appendChild(b);
+			});
+			this.$.lista.appendChild(caja);
+			this._bajar();
+		},
+
+		_bajar: function () {
+			var l = this.$.lista;
+			setTimeout(function () { l.scrollTop = l.scrollHeight; }, 0);
+		},
+
+		// opciones: botones que envian su texto; al elegir una, el grupo queda usado.
+		// varias: los botones se marcan/desmarcan y [Listo] envia "A, B y C"
+		_opciones: function (opciones, varias) {
+			var self = this, caja = this._nodo('div', 'xasis-opciones'), listo = null;
+			var cerrar = function (texto) {
+				caja.classList.add('usadas');
+				var bs = caja.querySelectorAll('button');
+				for (var i = 0; i < bs.length; i++) { bs[i].disabled = true; }
+				self._enviar(texto);
+			};
+			opciones.forEach(function (o) {
+				var b = self._nodo('button', 'xasis-opcion', o);
+				b.type = 'button';
+				if (varias) { b.setAttribute('aria-pressed', 'false'); }
+				b.addEventListener('click', function () {
+					if (self._ocupado || caja.classList.contains('usadas')) { return; }
+					if (!varias) { b.classList.add('elegida'); cerrar(String(o)); return; }
+					var on = b.classList.toggle('elegida');
+					b.setAttribute('aria-pressed', on ? 'true' : 'false');
+					listo.disabled = !caja.querySelector('.xasis-opcion.elegida');
+				});
+				caja.appendChild(b);
+			});
+			if (varias) {
+				listo = this._nodo('button', 'xasis-opcion xasis-opcion-listo', 'Listo');
+				listo.type = 'button';
+				listo.disabled = true;
+				listo.addEventListener('click', function () {
+					if (self._ocupado || caja.classList.contains('usadas')) { return; }
+					var el = Array.prototype.map.call(caja.querySelectorAll('.xasis-opcion.elegida'), function (b) { return b.textContent; });
+					if (!el.length) { return; }
+					var ult = el.pop();
+					cerrar(el.length ? el.join(', ') + ' y ' + ult : ult);
+				});
+				caja.appendChild(this._nodo('div', 'xasis-opciones-ayuda', 'Puedes marcar varias.'));
+				caja.appendChild(listo);
+			}
+			this.$.lista.appendChild(caja);
+		},
+
+		// vista previa: titulo, filas, avisos, campos (clave, IP de impresora) y [Confirmar] [Cambiar algo]
+		_tarjeta: function (vp) {
+			var self = this, card = this._nodo('div', 'xasis-card');
+			// una vista previa nueva reemplaza a la anterior sin confirmar
+			if (this._vista) {
+				this._post('cancelar', { idaccion: this._vista.idaccion });
+				this._cerrarTarjeta(this._vista.el, 'Reemplazada por la nueva vista previa', false);
+			}
+
+			var head = this._nodo('div', 'xasis-card-head');
+			head.appendChild(this._nodo('small', '', 'Vista previa'));
+			head.appendChild(this._nodo('b', '', vp.titulo || ''));
+			card.appendChild(head);
+
+			var body = this._nodo('div', 'xasis-card-body');
+			(Array.isArray(vp.filas) ? vp.filas : []).forEach(function (f) {
+				if (!Array.isArray(f)) { return; }
+				var fila = self._nodo('div', 'xasis-fila');
+				fila.appendChild(self._nodo('span', '', f[0]));
+				fila.appendChild(self._nodo('b', '', f[1]));
+				body.appendChild(fila);
+			});
+			if (Array.isArray(vp.avisos) && vp.avisos.length) {
+				var ul = this._nodo('ul', 'xasis-avisos');
+				vp.avisos.forEach(function (a) { ul.appendChild(self._nodo('li', '', a)); });
+				body.appendChild(ul);
+			}
+			var bCrear = this._nodo('button', 'xasis-crear', 'Confirmar');
+			var inputs = {};
+			var campos = vp.campos && typeof vp.campos === 'object' && !Array.isArray(vp.campos) ? vp.campos : {};
+			Object.keys(campos).forEach(function (k) {
+				var c = campos[k] || {};
+				var lab = self._nodo('label', 'xasis-campo');
+				lab.appendChild(self._nodo('span', '', c.etiqueta || k));
+				var inp = document.createElement('input');
+				inp.type = c.tipo === 'password' ? 'password' : 'text';
+				inp.maxLength = c.max > 0 && c.max <= 255 ? c.max : 20;
+				inp.autocomplete = c.tipo === 'password' ? 'new-password' : 'off';
+				if (c.tipo === 'numero') { inp.inputMode = 'decimal'; inp.placeholder = 'Vacío = 0'; inp.dataset.numero = '1'; }
+				inp.addEventListener('keydown', function (e) {
+					if (e.key === 'Enter' || e.keyCode === 13) { e.preventDefault(); bCrear.click(); }
+				});
+				lab.appendChild(inp);
+				body.appendChild(lab);
+				inputs[k] = inp;
+			});
+			card.appendChild(body);
+
+			var pie = this._nodo('div', 'xasis-card-foot');
+			var bCambiar = this._nodo('button', 'xasis-cambiar', 'Cambiar algo');
+			bCrear.type = bCambiar.type = 'button';
+			pie.appendChild(bCrear);
+			pie.appendChild(bCambiar);
+			card.appendChild(pie);
+
+			var vista = { idaccion: vp.idaccion, el: card };
+			this._vista = vista;
+			bCrear.addEventListener('click', function () { self._crear(vista, inputs, bCrear, bCambiar); });
+			bCambiar.addEventListener('click', function () { self._cambiar(vista, bCrear, bCambiar); });
+			this.$.lista.appendChild(card);
+			var k1 = Object.keys(inputs)[0];
+			if (k1) { this.$.txt.placeholder = 'Primero completa el recuadro de arriba'; }
+			return k1 ? inputs[k1] : null;
+		},
+
+		// deja la tarjeta sin botones, con una linea de estado
+		_cerrarTarjeta: function (card, texto, hecho) {
+			var pie = card.querySelector('.xasis-card-foot');
+			if (pie) { pie.parentNode.removeChild(pie); }
+			var ins = card.querySelectorAll('input');
+			for (var i = 0; i < ins.length; i++) { ins[i].value = ''; ins[i].disabled = true; }
+			this.$.txt.placeholder = 'Escribe aquí...';
+			card.appendChild(this._nodo('div', 'xasis-card-estado' + (hecho ? ' hecho' : ''), texto));
+		},
+
+		_crear: function (vista, inputs, bCrear, bCambiar) {
+			if (bCrear.disabled || this._ocupado) { return; } // doble clic: el segundo no hace nada
+			var self = this, extra = {};
+			// misma regla que el servidor (crear_usuario): si no, el servidor la rechaza y la vista previa se pierde
+			var claves = Object.keys(inputs).filter(function (k) { return inputs[k].type === 'password'; });
+			for (var i = 0; i < claves.length; i++) {
+				if (!/^[\x21-\x7E]{4,20}$/.test(inputs[claves[i]].value)) {
+					this._burbuja('error', 'La clave debe tener de 4 a 20 letras o números, sin espacios ni tildes.');
+					inputs[claves[i]].focus();
+					return;
+				}
+			}
+			// stock inicial y otros numeros: vacio o numero >= 0 (misma regla que el servidor)
+			var nums = Object.keys(inputs).filter(function (k) { return inputs[k].dataset.numero === '1'; });
+			for (var j = 0; j < nums.length; j++) {
+				var v = inputs[nums[j]].value.trim();
+				if (v !== '' && !/^\d{1,6}(\.\d{1,3}|,\d{1,2})?$/.test(v)) {
+					this._burbuja('error', 'Escribe solo números (por ejemplo 3 o 2.5) o deja el recuadro vacío.');
+					inputs[nums[j]].focus();
+					return;
+				}
+			}
+			bCrear.disabled = bCambiar.disabled = true;
+			bCrear.textContent = 'Guardando…';
+			vista.creando = true;
+			Object.keys(inputs).forEach(function (k) { extra[k] = inputs[k].value; });
+			this._ocupar(true);
+			this._post('confirmar', { idaccion: vista.idaccion, extra: extra }).then(function (r) {
+				vista.creando = false;
+				self._ocupar(false);
+				if (!r.ok && r.red) {
+					// sin respuesta: no se sabe si llego; se puede volver a intentar (el servidor lo hace una sola vez)
+					bCrear.disabled = bCambiar.disabled = false;
+					bCrear.textContent = 'Confirmar';
+					self._burbuja('error', r.error);
+					return;
+				}
+				if (self._vista === vista) { self._vista = null; }
+				// reintento tras un corte de red cuando el primer clic si llego: la accion ya esta hecha
+				var yaHecha = !r.ok && r.error === 'Esta acción ya se hizo.';
+				self._cerrarTarjeta(vista.el, (r.ok || yaHecha) ? 'Hecho' : 'No se hizo', r.ok || yaHecha);
+				if (yaHecha) { self._burbuja('bot', r.error); self.$.txt.focus(); return; }
+				if (!r.ok) { self._burbuja('error', r.error); return; }
+				var d = r.datos || {};
+				self._burbuja('bot', d.texto || 'Listo.');
+				if (Array.isArray(d.enlaces) && d.enlaces.length) { self._enlaces(d.enlaces); }
+				self._refrescar(d.refrescar);
+				// receta de un archivo con varios platos: sigue solo con el siguiente
+				if (typeof d.seguir === 'string' && d.seguir) { self._enviar(d.seguir); return; }
+				self.$.txt.focus();
+			});
+		},
+
+		_cambiar: function (vista, bCrear, bCambiar) {
+			if (bCambiar.disabled || this._ocupado) { return; }
+			bCrear.disabled = bCambiar.disabled = true;
+			if (this._vista === vista) { this._vista = null; }
+			this._cerrarTarjeta(vista.el, 'Sin crear', false);
+			this._post('cancelar', { idaccion: vista.idaccion }); // si falla, la accion vence sola a los 15 min
+			this._burbuja('bot', '¿Qué quieres cambiar?');
+			this.$.txt.placeholder = '¿Qué quieres cambiar?';
+			this.$.txt.focus();
+		},
+
+		// ---------------- refrescar caches del POS ----------------
+		_refrescar: function (que) {
+			var ruta = String(location.hash || location.pathname);
+			try {
+				// 'sistema' (Configuraciones): la copia del login queda vencida y ademas puede cambiar la carta
+				if (que === 'sistema') { localStorage.setItem('::app3_woDUS_stale', '1'); }
+				if (que === 'carta' || que === 'sistema') {
+					// /menu guarda las secciones en ::app3_sys_dt_mlm y no recarga si ::app3_sys_last_cat_load coincide
+					// (item_pedidos.js xGeneralSeccionMiPedido); venta rapida recarga con GeneralUpdateItemsSolo
+					localStorage.removeItem('::app3_sys_dt_mlm');
+					localStorage.removeItem('::app3_sys_last_cat_load');
+					if (typeof window.xGeneralDataSeccion !== 'undefined') { window.xGeneralDataSeccion = undefined; }
+					if (/\/venta_rapida\b/.test(ruta) && typeof window.xGeneralActualizaItemInactividad === 'function') {
+						window.xGeneralActualizaItemInactividad(); // solo recarga si no hay un pedido a medias
+					} else if (/\/menu\b/.test(ruta) && typeof window.xLoadCarta === 'function' && document.getElementById('_xMenu_body')) {
+						window.xLoadCarta();
+					}
+				} else if (que === 'encuestas') {
+					if (/\/(lanzar_)?encuesta\b/.test(ruta) && typeof window.xEncListaCargar === 'function') { window.xEncListaCargar(); }
+				} else if (que === 'usuarios') {
+					if (/\/usuarios\b/.test(ruta) && typeof window.xLoadUs === 'function' && document.getElementById('tb_us')) { window.xLoadUs(); }
+				}
+				// un producto cargado a un almacen "bodega" vuelve con refrescar 'carta' (tambien se vende): si la pantalla
+				// Productos en Almacen esta abierta, se recarga igual
+				if (que === 'almacen' || que === 'carta') {
+					if (/\/producto_porcion\b/.test(ruta) && typeof window.xLoadProductos_dt === 'function' && window.xThisAlmPro) {
+						var p = window.xLoadProductos_dt();
+						if (p && p.then && typeof window.xAplicarFiltrosCombinados === 'function') {
+							p.then(function () { window.xAplicarFiltrosCombinados(); });
+						}
+					}
+				}
+			} catch (e) {
+				console.warn('asistente: no se pudo refrescar ' + que, e);
+			}
+		}
+	});
+})();
+</script>
