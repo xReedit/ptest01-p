@@ -184,7 +184,8 @@ function asisQ($bd, string $sql, array $params = array()) {
 function asisSedeActiva($bd, int $idsede): ?array {
 	asisQ($bd, 'SELECT activo, limite_dia FROM asistente_sede WHERE idsede = ?', array($idsede));
 	$r = $bd->fetchAll();
-	if (!$r) { return null; }
+	// sin fila = prendido para todos; solo una fila con activo = 0 lo apaga en esa sede
+	if (!$r) { return array('activo' => true, 'limite_dia' => null); }
 	return array(
 		'activo'     => (int)$r[0]['activo'] === 1,
 		'limite_dia' => $r[0]['limite_dia'] === null ? null : (int)$r[0]['limite_dia']
