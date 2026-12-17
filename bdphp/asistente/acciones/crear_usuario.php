@@ -3,40 +3,7 @@
 // (tipoUsuario + xGuardarUs -> ManejoBD_IUD.php?tb=usuario). Contrato: plan del asistente, "Contrato de una accion".
 // La clave NO pasa por la IA ni por asistente_accion: llega en $extra['clave'] desde la vista previa.
 
-if (!defined('ASIS_USUARIO_ACCESOS')) {
-	// Copia de la lista de casillas de app/page/x-usuarios.html (dialog_add_us, #acc_us), en el MISMO orden de la
-	// pantalla (asi se arma el texto acc/per). class="checkA" -> usuario.acc; class="checkP" (Pe*) -> usuario.per.
-	// En la pantalla 'A24' no tiene coma final: aqui se normaliza a A24 (se guarda 'A24,').
-	// Si se agrega una casilla en la pantalla, agregarla aqui.
-	define('ASIS_USUARIO_ACCESOS', array(
-		// OPERATIVIDAD
-		'A1' => 'Elaborar carta', 'A2' => 'Realizar Pedidos', 'A3' => 'Caja', 'A4' => 'Control de Mesas',
-		'E1' => 'Anfitrión (solo ver mesas, no cobra)', 'A5' => 'Punto de Venta', 'A6' => 'Monitoreo del stock',
-		'A7' => 'Registro de pagos', 'A26' => 'Pedidos Registrados', 'A8' => 'KDS - Zona de despacho',
-		'A9' => 'Recuperar stock de items borrados', 'A10' => 'Facturador CPE', 'A11' => 'CPE Emitidos',
-		'A12' => 'Servidor de Impresion', 'A13' => 'Lanzar Encuesta', 'A14' => 'Indicadores', 'A15' => 'Mozo Virtual',
-		'A16' => 'Pagos desde el APP', 'A17' => 'Tracker Delivery', 'A18' => 'Promociones', 'A19' => 'Solicitud Remota',
-		'A20' => 'Ticket Entrada', 'A21' => 'Chat Bot', 'A28' => 'Vincular Yape (WizPay)', 'A29' => 'Aplicaciones descargables',
-		// LOGISTICA
-		'B1' => 'Compras', 'B2' => 'Distribucion', 'B3' => 'Porcionar', 'B4' => 'Recetas y costos',
-		'B5' => 'Almacenes y Productos', 'B12' => 'Porciones', 'B6' => 'Entradas y Salidas del almacen', 'B7' => 'Inventario',
-		'B8' => 'Clientes', 'B10' => 'Orden de Pedido', 'B11' => 'Produccion', 'B13' => 'Proveedores',
-		'B14' => 'Recibir Distribuicion', 'B15' => 'Centro Logístico', 'B16' => 'Logística: aprobar órdenes de compra',
-		// CONTABLE
-		'D1' => 'Cuentas por pagar / cobrar', 'D2' => 'Gastos fijos', 'D3' => 'Gastos Variables', 'D4' => 'Otros Ingresos',
-		'D7' => 'Gestión de Recursos Humanos', 'D8' => 'Control de Asistencia', 'D9' => 'Marcadores de Asistencia',
-		'D10' => 'Marcar asistencia a mano (por otro)',
-		// ADMINISTRACION
-		'C1' => 'Configuraciones del sistema', 'C2' => 'Usuarios', 'C5' => 'Andalitica Modulo Gerencial',
-		'C6' => 'Configurar Encuestas', 'E2' => 'Cámaras IA', 'C7' => 'Diseña tu Salón 3D (maqueta de mesas)',
-		// OTROS
-		'Pe9' => 'App Mesero caja', 'A24' => 'Pedidos Cobrados por Mozos', 'A27' => 'Call Center',
-		// PERMISOS
-		'Pe1' => 'Eliminar pedidos', 'Pe2' => 'Reimprimir Pedido', 'Pe3' => 'Agregar sin imprimir',
-		'Pe4' => 'Cambiar de mesa el pedido', 'Pe5' => 'Asignar descuentos', 'Pe10' => 'Dar cortesías',
-		'Pe6' => 'Eliminar Porciones', 'Pe7' => 'Eliminar Productos', 'Pe8' => 'Eliminar Clientes'
-	));
-}
+require_once __DIR__ . '/../_accesos.php';
 
 // cargo => rol y codigos (tipoUsuario de x-usuarios.html). Administrador = todas las casillas; Colaborador = las que pida.
 $cargos = array(
@@ -46,14 +13,7 @@ $cargos = array(
 	'Colaborador'   => array('rol' => 0, 'codigos' => null)
 );
 
-// 'c5,' / ' pe1 ' -> 'C5' / 'Pe1' (como esta en la lista); null si no esta en la lista
-$codigoLista = function ($v) {
-	$t = strtoupper(str_replace(array(' ', ','), '', (string)$v));
-	foreach (array_keys(ASIS_USUARIO_ACCESOS) as $cod) {
-		if (strtoupper($cod) === $t) { return $cod; }
-	}
-	return null;
-};
+$codigoLista = 'asisAccesoCodigo';
 
 // Valida y arma todo. Devuelve {errores} o {datos (mismo formato de entrada, sin clave), fila (para el INSERT), vista_previa}.
 $armar = function ($bd, array $s, array $datos) use ($cargos, $codigoLista) {
@@ -73,6 +33,13 @@ $armar = function ($bd, array $s, array $datos) use ($cargos, $codigoLista) {
 	if ($cargo === 'Administrador' && (int)$s['rol'] !== 1) { return $err('Solo un administrador puede crear otro administrador.'); }
 
 	$usuario = trim($txt('usuario'));
+	// sin usuario: se arma con el primer nombre (PEDRO PEREZ -> PEDRO); si ya existe se le suma un numero (abajo)
+	$auto = $usuario === '';
+	if ($auto) {
+		$primero = explode(' ', $nombres)[0];
+		$usuario = substr(preg_replace('/[^A-Z0-9]/', '', strtr($primero, array('Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', 'Ü' => 'U', 'Ñ' => 'N'))), 0, 13);
+		if (strlen($usuario) < 2) { return $err('Dime con qué usuario entrará (2 a 15 letras o números).'); }
+	}
 	if (!preg_match('/^[A-Za-z0-9._]{2,15}$/', $usuario)) {
 		return $err('El usuario solo puede tener letras, números, punto o guion bajo, de 2 a 15 caracteres.');
 	}
@@ -124,7 +91,18 @@ $armar = function ($bd, array $s, array $datos) use ($cargos, $codigoLista) {
 
 	// el login es global (log.php no filtra por sede): igual que alli, solo cuentan los activos (estado = 0)
 	asisQ($bd, 'SELECT 1 FROM usuario WHERE UPPER(usuario) = ? AND estado = 0 LIMIT 1', array($login));
-	if ($bd->fetchAll()) { return $err("Ya existe el usuario $login. Elige otro."); }
+	if ($bd->fetchAll()) {
+		if (!$auto) { return $err("Ya existe el usuario $login. Elige otro."); }
+		// ponytail: busca el primer numero libre (PEDRO2..PEDRO99); 98 consultas como mucho
+		$base = $usuario; $usuario = null;
+		for ($n = 2; $n < 100 && $usuario === null; $n++) {
+			$prueba = $sufijo . $base . $n;
+			if (strlen($prueba) > 20) { break; }
+			asisQ($bd, 'SELECT 1 FROM usuario WHERE UPPER(usuario) = ? AND estado = 0 LIMIT 1', array($prueba));
+			if (!$bd->fetchAll()) { $usuario = $base . $n; $login = $prueba; }
+		}
+		if ($usuario === null) { return $err("Ya existe el usuario $login. Dime otro usuario para entrar."); }
+	}
 
 	// todos los accesos a la vista (la persona confirma lo que ve); Administrador = todas las casillas
 	$resumen = $cargo === 'Administrador' ? 'Todos' : count($nombresAcc) . ': ' . implode(', ', $nombresAcc);
@@ -162,8 +140,9 @@ foreach (ASIS_USUARIO_ACCESOS as $cod => $nom) { $listaIa[] = "$cod=$nom"; }
 return array(
 	'nombre' => 'crear_usuario',
 	'descripcion' => 'Crea un usuario para entrar al sistema en este local. Pide en este orden: nombre de la persona, '
-		. 'cargo (Mozo, Cajero, Administrador o Colaborador) y el usuario para entrar (2 a 15 letras o números, sin el '
-		. 'prefijo del local: el sistema se lo agrega). Mozo, Cajero y Administrador ya traen sus accesos. Solo si es '
+		. 'cargo (Mozo, Cajero, Administrador o Colaborador). El usuario para entrar es opcional: si no lo dan, NO lo '
+		. 'pidas, déjalo vacío y el sistema lo arma con el primer nombre (la persona lo ve antes de confirmar). Si lo dan, '
+		. 'va sin el prefijo del local. Mozo, Cajero y Administrador ya traen sus accesos. Solo si es '
 		. 'Colaborador pregunta qué podrá hacer y manda los códigos en "accesos". El teléfono es opcional. '
 		. 'NUNCA pidas la clave: la persona la escribe al confirmar. '
 		. 'Códigos de acceso: ' . implode('; ', $listaIa) . '.',
@@ -172,12 +151,12 @@ return array(
 		'properties' => array(
 			'nombres' => array('type' => 'string', 'description' => 'Nombre y apellido de la persona'),
 			'cargo' => array('type' => 'string', 'enum' => array_keys($cargos)),
-			'usuario' => array('type' => 'string', 'description' => 'Usuario para entrar, sin el prefijo del local. Solo letras, números, punto o guion bajo; 2 a 15 caracteres'),
+			'usuario' => array('type' => 'string', 'description' => 'Opcional. Usuario para entrar, sin el prefijo del local. Solo letras, números, punto o guion bajo; 2 a 15 caracteres. Vacío = se arma con el primer nombre'),
 			'accesos' => array('type' => 'array', 'items' => array('type' => 'string', 'enum' => array_keys(ASIS_USUARIO_ACCESOS)),
 				'description' => 'Solo para Colaborador: códigos de lo que podrá hacer'),
 			'telefono' => array('type' => 'string', 'description' => 'Opcional')
 		),
-		'required' => array('nombres', 'cargo', 'usuario')
+		'required' => array('nombres', 'cargo')
 	),
 	'permiso' => function (array $s): bool {
 		return (int)$s['rol'] === 1 || asisTieneAcc((string)$s['acc'], 'C2');

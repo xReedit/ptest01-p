@@ -14,6 +14,7 @@
 	include "ManejoBD.php";
 	include "token.php";
 	require_once __DIR__ . '/_ce_fechas.php';
+	require_once __DIR__ . '/_combos_reglas.php'; // combos (migracion 100): plato con opciones fuera de combos
 	$bd=new xManejoBD("restobar");
 
 	date_default_timezone_set('America/Lima');
@@ -408,7 +409,17 @@
 			// combos (migracion 095): opcion que es un plato de carta -> validar antes de guardar (mismo filtro que el buscador)
 			$_idref = intval(isset($_POST['item']['iditem_ref']) ? $_POST['item']['iditem_ref'] : 0);
 			if ($_idref > 0 && !xComboPlatoValido($bd, intval($_POST['item']['iditem']), $_idref, $g_ido, $g_idsede)) {
-				echo json_encode(array('success' => false, 'error' => 'Ese plato no se puede usar dentro de este combo'));
+				// combos (migracion 100): si el plato tiene opciones, decir cuales
+				$_msj = xComboMsjPlatoConOpciones($bd, $_idref, $g_ido, $g_idsede);
+				echo json_encode(array('success' => false, 'error' => $_msj !== '' ? $_msj : 'Ese plato no se puede usar dentro de este combo'));
+				exit;
+			}
+			// combos (migracion 100): un plato que esta dentro de un combo no puede recibir opciones
+			// (el plato del grupo o cualquiera que use el grupo compartido). Para los demas no cambia nada.
+			$_msj = xComboMsjPlatoEnCombo($bd, intval(isset($_POST['item']['iditem']) ? $_POST['item']['iditem'] : 0),
+				intval(isset($_POST['item']['iditem_subitem_content']) ? $_POST['item']['iditem_subitem_content'] : 0), $g_ido, $g_idsede);
+			if ($_msj !== '') {
+				echo json_encode(array('success' => false, 'error' => $_msj));
 				exit;
 			}
 			// opcion plato: descuenta > 0 (0 haria que vender la opcion no baje el plato)
@@ -503,7 +514,9 @@
 			$_idref = $_filaSub ? intval($_filaSub[0]['iditem_ref']) : 0;
 			if ($_idref > 0) {
 				if (!xComboPlatoValido($bd, intval($_filaSub[0]['iditem']), $_idref, $g_ido, $g_idsede)) {
-					echo json_encode(array('success' => false, 'error' => 'Ese plato no se puede usar dentro de este combo'));
+					// combos (migracion 100): si el plato tiene opciones, decir cuales
+					$_msj = xComboMsjPlatoConOpciones($bd, $_idref, $g_ido, $g_idsede);
+					echo json_encode(array('success' => false, 'error' => $_msj !== '' ? $_msj : 'Ese plato no se puede usar dentro de este combo'));
 					exit;
 				}
 				// opcion plato: descuenta > 0 (0 haria que vender la opcion no baje el plato)
@@ -519,6 +532,17 @@
 			break;
 		case 805:// subitems content
 			$arrItem=$_POST['item'];
+
+			// combos (migracion 100): un plato que esta dentro de un combo no puede recibir opciones. Un grupo nuevo
+			// (vacio) se permite; enlazar un grupo compartido que ya tiene opciones activas no. Para los demas platos
+			// no cambia nada.
+			if ($arrItem['isContentCompartido'] != '0' && xComboGrupoTieneOpciones($bd, $arrItem['iditem_subitem_content'], $g_idsede)) {
+				$_msj = xComboMsjPlatoEnCombo($bd, intval($arrItem['iditem']), 0, $g_ido, $g_idsede);
+				if ($_msj !== '') {
+					echo json_encode(array('success' => false, 'error' => $_msj));
+					exit;
+				}
+			}
 			
 			if ( $arrItem['isContentCompartido'] == '0') {
 				$sql = "insert into item_subitem_content (iditem, titulo, idsede) values (".$arrItem['iditem'].", '".$arrItem['des']."', ".$g_idsede.")";

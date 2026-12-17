@@ -5,7 +5,9 @@
 // El stock entra por un ingreso de almacen como log.php op 1806 (almacen_ie + almacen_ie_detalle): el trigger
 // stock_insert_almacen_i suma producto_stock y kardex_ingreso_almacen escribe el kardex.
 // Producto existente (mismo nombre activo en la sede, como log_compras.php): no se crea otro ni se modifica; solo suma stock.
+// receta (opcional, solo producto nuevo): lo configura para recetas como insumo_receta (helpers en _receta.php).
 // Contrato: plan del asistente, "Contrato de una accion".
+require_once __DIR__ . '/../_receta.php';
 
 // numero entero positivo (12 o "12"); null si no
 $apaEntero = function ($v) {
@@ -85,8 +87,14 @@ $apaArmar = function ($bd, array $s, array $datos) use ($apaEntero, $apaTexto, $
 			array($idproducto, $almacen['idalmacen']));
 		$r = $bd->fetchAll();
 		$ps = $r ? array('idproducto_stock' => (int)$r[0]['idproducto_stock'], 'activo' => (int)$r[0]['estado'] === 0, 'stock' => $r[0]['stock']) : null;
+		// sumar stock a un producto que ya esta en ese almacen es una entrada de inventario (B6), no alta de producto (B5):
+		// con B5 solo se podia inflar el stock y tapar faltantes
+		if ($ps !== null && $ps['activo'] && (int)$s['rol'] !== 1 && !asisTieneAcc((string)$s['acc'], 'B6')) {
+			return $err("{$prod['descripcion']} ya está en {$almacen['descripcion']}. Para sumarle stock se necesita el acceso de Entradas y Salidas.");
+		}
 		$stockActual = ($ps !== null && $ps['activo']) ? $apaCant($ps['stock'], 5) : '0';
 		$avisos[] = "Ya existía; se agregan $cantidad al almacén {$almacen['descripcion']} (stock actual: $stockActual).";
+		if (isset($datos['receta']) && $datos['receta']) { $avisos[] = 'Su configuración para recetas no se cambia aquí (usa insumo_receta).'; }
 		if ($almacen['bodega']) { $avisos[] = 'También aparecerá en la carta para vender.'; }
 
 		$filas = array(
@@ -99,7 +107,7 @@ $apaArmar = function ($bd, array $s, array $datos) use ($apaEntero, $apaTexto, $
 		);
 		return array(
 			'datos' => array('nombre' => $prod['descripcion'], 'idproducto' => $idproducto, 'idalmacen' => $almacen['idalmacen'], 'cantidad' => $cantidad),
-			'plan' => array('almacen' => $almacen, 'cantidad' => $cantidad, 'idproducto' => $idproducto, 'nombre' => $prod['descripcion'], 'ps' => $ps),
+			'plan' => array('almacen' => $almacen, 'cantidad' => $cantidad, 'idproducto' => $idproducto, 'nombre' => $prod['descripcion'], 'ps' => $ps, 'cfg' => null),
 			'vista_previa' => array('titulo' => 'Agregar producto al almacén', 'filas' => $filas, 'avisos' => $avisos, 'campos' => (object)array())
 		);
 	}
@@ -124,24 +132,15 @@ $apaArmar = function ($bd, array $s, array $datos) use ($apaEntero, $apaTexto, $
 	}
 
 	// familia: idproducto_familia de esta sede, o familia_nueva (si ya existe con ese nombre, se usa la existente)
-	$familia = null; $famNueva = null;
-	if ($apaPresente($datos, 'idproducto_familia')) {
-		$idf = is_string($datos['idproducto_familia']) || is_int($datos['idproducto_familia']) ? trim((string)$datos['idproducto_familia']) : '';
-		if ($idf !== '' && strlen($idf) <= 10) {
-			asisQ($bd, 'SELECT idproducto_familia, descripcion FROM producto_familia WHERE idproducto_familia = ? AND idorg = ? AND idsede = ? AND estado = 0',
-				array($idf, $o, $sd));
-			$r = $bd->fetchAll();
-			if ($r) { $familia = $r[0]; }
-		}
-		if ($familia === null) { return $err('No encontré esa familia en tu local.'); }
-	} else {
-		$famNueva = $apaTexto(isset($datos['familia_nueva']) ? $datos['familia_nueva'] : '');
-		if ($famNueva === '') { return $err('¿De qué familia es? Usa listar_familias o dime el nombre de una nueva.'); }
-		if (mb_strlen($famNueva, 'UTF-8') > 80) { return $err('El nombre de la familia es muy largo (máximo 80 letras).'); }
-		asisQ($bd, 'SELECT idproducto_familia, descripcion FROM producto_familia WHERE idorg = ? AND idsede = ? AND estado = 0 AND UPPER(TRIM(descripcion)) = ?
-			ORDER BY idproducto_familia LIMIT 1', array($o, $sd, $famNueva));
-		$r = $bd->fetchAll();
-		if ($r) { $familia = $r[0]; $famNueva = null; }
+	$fam = recFamiliaResolver($bd, $s, $datos);
+	if (isset($fam['error'])) { return $err($fam['error']); }
+	$familia = $fam['familia']; $famNueva = $fam['nueva'];
+
+	// opcional: para recetas (unidad de compra, cuanto trae, unidad de receta)
+	$cfg = null;
+	if (isset($datos['receta']) && $datos['receta']) {
+		$cfg = recConfigReceta($bd, $s, $datos['receta']);
+		if (isset($cfg['error'])) { return $err($cfg['error']); }
 	}
 
 	if ($almacen['bodega']) { $avisos[] = 'También aparecerá en la carta para vender.'; }
@@ -162,42 +161,22 @@ $apaArmar = function ($bd, array $s, array $datos) use ($apaEntero, $apaTexto, $
 		array('Familia', $familia !== null ? $familia['descripcion'] : $famNueva . ' (nueva)')
 	);
 	if ($stockMinimo !== '0') { $filas[] = array('Stock mínimo', $stockMinimo); }
+	if ($cfg !== null) {
+		$norm['receta'] = array('und_kardex' => $cfg['k']['abrev'], 'cantidad_presentacion' => recNum($cfg['cant']), 'und_conversion' => $cfg['c']['abrev']);
+		$filas[] = array('Para recetas', "1 $nombre = " . recNum($cfg['factor'], 5) . " {$cfg['c']['abrev']}");
+	}
 
 	return array(
 		'datos' => $norm,
 		'plan' => array('almacen' => $almacen, 'cantidad' => $cantidad, 'idproducto' => null, 'nombre' => $nombre, 'ps' => null,
 			'costo' => $costoTxt, 'total' => number_format($total, 2, '.', ''), 'precio_venta' => $precioTxt, 'stock_minimo' => $stockMinimo,
-			'idproducto_familia' => $familia !== null ? $familia['idproducto_familia'] : null, 'familia_nueva' => $famNueva),
+			'idproducto_familia' => $familia !== null ? $familia['idproducto_familia'] : null, 'familia_nueva' => $famNueva, 'cfg' => $cfg),
 		'vista_previa' => array('titulo' => 'Agregar producto al almacén', 'filas' => $filas, 'avisos' => $avisos, 'campos' => (object)array())
 	);
 };
 
-// familia nueva como log_compras.php producto-crear: el trigger setid pone el id ('f' + correlativo); se lee por nombre
-$apaCrearFamilia = function ($bd, array $s, string $descripcion) {
-	$o = (int)$s['idorg']; $sd = (int)$s['idsede'];
-	asisQ($bd, "INSERT INTO producto_familia (idproducto_familia, idorg, idsede, descripcion, estado, img) VALUES ('0', ?, ?, ?, 0, '')",
-		array($o, $sd, $descripcion));
-	asisQ($bd, 'SELECT idproducto_familia FROM producto_familia WHERE idorg = ? AND idsede = ? AND estado = 0 AND descripcion = ?
-		ORDER BY idproducto_familia DESC LIMIT 1', array($o, $sd, $descripcion));
-	$r = $bd->fetchAll();
-	if (!$r) { throw new Exception('asistente agregar_producto_almacen: familia creada sin id'); }
-	return $r[0]['idproducto_familia'];
-};
-
-// ingreso de almacen como log.php op 1806 (tipo 1 = entrada). Motivo (tabla global): AJUSTE INVENTARIO para que la
-// carga inicial no salga como compra en los reportes; si no existe, el primer motivo de entrada activo
-$apaIngreso = function ($bd, array $s, int $idalmacen, int $idproducto, string $cantidad) {
-	asisQ($bd, "SELECT idalmacen_motivo_es FROM almacen_motivo_es WHERE tipo = 1 AND estado = 0
-		ORDER BY (TRIM(motivo) = 'AJUSTE INVENTARIO') DESC, idalmacen_motivo_es LIMIT 1");
-	$r = $bd->fetchAll();
-	if (!$r) { throw new Exception('asistente agregar_producto_almacen: no hay almacen_motivo_es tipo 1 activo'); }
-	asisQ($bd, "INSERT INTO almacen_ie (idorg, idsede, idusuario, idalmacen, tipo, fecha, idproducto_motivo_es, motivo, fecha_hora, hora)
-		VALUES (?, ?, ?, ?, '1', DATE_FORMAT(NOW(), '%d/%m/%Y'), ?, 'Carga inicial (asistente)', NOW(), DATE_FORMAT(NOW(), '%H:%i:%s'))",
-		array((int)$s['idorg'], (int)$s['idsede'], (int)$s['idusuario'], $idalmacen, (int)$r[0]['idalmacen_motivo_es']));
-	$idie = (int)$bd->lastInsertId();
-	asisQ($bd, 'INSERT INTO almacen_ie_detalle (idalmacen_ie, idp, procede, cantidad) VALUES (?, ?, 0, ?)',
-		array($idie, (string)$idproducto, $cantidad));
-};
+// ingreso de almacen: recIngresoAlmacen (_receta.php), compartido con armar_receta y porciones (stock inicial)
+$apaIngreso = 'recIngresoAlmacen';
 
 return array(
 	'nombre' => 'agregar_producto_almacen',
@@ -205,7 +184,8 @@ return array(
 		. 'principal). Pide el nombre, el almacén (usa listar_almacenes; si hay uno solo úsalo) y la cantidad. Antes usa '
 		. 'buscar_producto: si el producto ya existe manda su idproducto y solo se suma la cantidad (no pidas costo ni precio). '
 		. 'Si es nuevo pide el costo por unidad, el precio de venta y la familia (usa listar_familias; si es una familia que no '
-		. 'existe, mándala en "familia_nueva"). El stock mínimo es opcional. Si el almacén es bodega, el producto también se vende en la carta.',
+		. 'existe, mándala en "familia_nueva"). El stock mínimo es opcional. Si el almacén es bodega, el producto también se vende en la carta. '
+		. 'Opcional, solo producto nuevo: receta = {und_kardex, cantidad_presentacion, und_conversion} para usarlo en recetas por peso o volumen (ver insumo_receta).',
 	'esquema' => array(
 		'type' => 'object',
 		'properties' => array(
@@ -217,7 +197,10 @@ return array(
 			'idproducto_familia' => array('type' => 'string', 'description' => 'De listar_familias. Solo para producto nuevo'),
 			'familia_nueva' => array('type' => 'string', 'description' => 'Nombre de una familia nueva (solo si no es una existente)'),
 			'stock_minimo' => array('type' => array('string', 'number'), 'description' => 'Opcional'),
-			'idproducto' => array('type' => 'integer', 'description' => 'De buscar_producto, si el producto ya existe')
+			'idproducto' => array('type' => 'integer', 'description' => 'De buscar_producto, si el producto ya existe'),
+			'receta' => array('type' => 'object', 'description' => 'Opcional, producto nuevo: para usarlo en recetas', 'properties' => array(
+				'und_kardex' => array('type' => 'string'), 'cantidad_presentacion' => array('type' => array('number', 'string')),
+				'und_conversion' => array('type' => 'string')))
 		),
 		'required' => array('nombre', 'idalmacen', 'cantidad')
 	),
@@ -285,7 +268,7 @@ return array(
 		if (isset($r['errores'])) { return array('errores' => $r['errores']); }
 		return array('datos' => $r['datos'], 'vista_previa' => $r['vista_previa']);
 	},
-	'ejecutar' => function ($bd, array $s, array $datos, array $extra) use ($apaArmar, $apaCrearFamilia, $apaIngreso) {
+	'ejecutar' => function ($bd, array $s, array $datos, array $extra) use ($apaArmar, $apaIngreso) {
 		$r = $apaArmar($bd, $s, $datos);
 		if (isset($r['errores'])) { throw new AsisError($r['errores'][0]); }
 		$p = $r['plan'];
@@ -293,7 +276,7 @@ return array(
 
 		$idproducto = $p['idproducto'];
 		if ($idproducto === null) {
-			$idfam = $p['idproducto_familia'] !== null ? $p['idproducto_familia'] : $apaCrearFamilia($bd, $s, $p['familia_nueva']);
+			$idfam = $p['idproducto_familia'] !== null ? $p['idproducto_familia'] : recFamiliaCrear($bd, $s, $p['familia_nueva']);
 			// precio = total del lote y precio_unitario = costo, como la pantalla de productos de almacen
 			asisQ($bd, "INSERT INTO producto (idorg, idsede, descripcion, codigo_barra, precio, precio_unitario, precio_venta,
 					idproducto_familia, stock_minimo, img) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '')",
@@ -310,6 +293,7 @@ return array(
 		}
 
 		$apaIngreso($bd, $s, $idalmacen, $idproducto, $p['cantidad']);
+		if ($p['cfg'] !== null) { recAplicarConfig($bd, $s, $idproducto, $p['cfg']); } // despues del ingreso: costo_conversion con el stock
 
 		return array('texto' => "Listo. {$p['cantidad']} {$p['nombre']} entraron al {$p['almacen']['descripcion']}.",
 			'refrescar' => $p['almacen']['bodega'] ? 'carta' : 'almacen');

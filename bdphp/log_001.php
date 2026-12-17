@@ -254,8 +254,8 @@
 
 						$subitem['des'] = $desItem;
 						$subitem['cantidad'] = $cantSeleccionadaSubItem;
-						$subitem['precio'] = number_format($pUnitario, 2);
-						$precio_total = number_format($pTotal, 2);
+						$subitem['precio'] = number_format($pUnitario, 2, '.', ''); // sin separador de miles: "1,680.00" se lee como 1 al cobrar
+						$precio_total = number_format($pTotal, 2, '.', '');
 						
 
 						// print $subItemSelect;												
@@ -268,7 +268,7 @@
 
 					// si los subitems son menores a la cantidad total seleccionada entonces guarda la diferencia
 					if ($cantItemSeleccionda > 0) {
-						$PrecioTotalItemSeleccionda = number_format($PrecioTotalItemSeleccionda, 2);						
+						$PrecioTotalItemSeleccionda = number_format($PrecioTotalItemSeleccionda, 2, '.', '');						
 						$desItemInsert = addslashes($DesItemUp.$indicaciones_p);
 						$sql_pedido_detalle=$sql_pedido_detalle."(?,".$tipo_consumo.",".$categoria.",".$subitem['iditem'].",".$idItem2.",'".$subitem['idseccion']."','".$cantItemSeleccionda."','".$cantItemSeleccionda."','".$subitem['precio']."','".$PrecioTotalItemSeleccionda."','".$PrecioTotalItemSeleccionda."','".$desItemInsert."',".$viene_de_bodega.",".$tabla_procede.",".$pwa.",'null',".$idItemSubItemControlable."),";
 					}
@@ -406,7 +406,7 @@
                 
 		}else{
 			//actualiza monto
-			$sql="update pedido set total=FORMAT(total+".$xarr['ImporteTotal'].",2), subtotales_tachados = '".$x_array_pedido_header['subtotales_tachados']."' where idpedido=".$id_pedido;
+			$sql="update pedido set total=CAST(total+".$xarr['ImporteTotal']." AS DECIMAL(12,2)), subtotales_tachados = '".$x_array_pedido_header['subtotales_tachados']."' where idpedido=".$id_pedido;
 			$bd->xConsulta_NoReturn($sql);
         }
 
@@ -602,8 +602,8 @@
 
 						$subitem['des'] = $desItem;
 						$subitem['cantidad'] = $cantSeleccionadaSubItem;
-						$subitem['precio'] = number_format($pUnitario, 2);
-						$precio_total = number_format($pTotal, 2);
+						$subitem['precio'] = number_format($pUnitario, 2, '.', ''); // sin separador de miles: "1,680.00" se lee como 1 al cobrar
+						$precio_total = number_format($pTotal, 2, '.', '');
 						
 
 						// print $subItemSelect;												
@@ -616,7 +616,7 @@
 
 					// si los subitems son menores a la cantidad total seleccionada entonces guarda la diferencia
 					if ($cantItemSeleccionda > 0) {
-						$PrecioTotalItemSeleccionda = number_format($PrecioTotalItemSeleccionda, 2);						
+						$PrecioTotalItemSeleccionda = number_format($PrecioTotalItemSeleccionda, 2, '.', '');						
 						$desItemInsert = addslashes($DesItemUp.$indicaciones_p);
 						$sql_pedido_detalle=$sql_pedido_detalle."(?,".$tipo_consumo.",".$categoria.",".$subitem['iditem'].",".$idItem2.",'".$subitem['idseccion']."','".$cantItemSeleccionda."','".$cantItemSeleccionda."','".$subitem['precio']."','".$PrecioTotalItemSeleccionda."','".$PrecioTotalItemSeleccionda."','".$desItemInsert."',".$viene_de_bodega.",".$tabla_procede.",".$pwa.",'null'),";
 					}
@@ -750,7 +750,7 @@
                 
 		}else{
 			//actualiza monto
-			$sql="update pedido set total=FORMAT(total+".$xarr['ImporteTotal'].",2), subtotales_tachados = '".$x_array_pedido_header['subtotales_tachados']."' where idpedido=".$id_pedido;
+			$sql="update pedido set total=CAST(total+".$xarr['ImporteTotal']." AS DECIMAL(12,2)), subtotales_tachados = '".$x_array_pedido_header['subtotales_tachados']."' where idpedido=".$id_pedido;
 			$bd->xConsulta_NoReturn($sql);
         }
 

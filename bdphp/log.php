@@ -97,20 +97,24 @@
 			print 1;
 			break;
 		case -304: // cambiar clave usuario			
-			$sql = "SELECT pass as d1 from usuario where idusuario=".$_SESSION['idusuario'];
-			$passA = $bd->xDevolverUnDato($sql);
-			echo 'passA: '.$passA;
-			if ($passA === $_POST['pa']) {
-				$sql="update usuario set pass = '".$_POST['pn']."' where idusuario=".$_SESSION['idusuario'];
-				$bd->xConsulta_NoReturn($sql);
+			// seguridad: antes devolvia la clave actual en la respuesta ("passA: ...") y pegaba la nueva al SQL (inyeccion)
+			$bd->prepare("SELECT pass FROM usuario WHERE idusuario = ?");
+			$bd->execute(array((int)$_SESSION['idusuario']));
+			$passA = (string)$bd->fetchColumn();
+			if (isset($_POST['pa'], $_POST['pn']) && is_string($_POST['pn']) && $_POST['pn'] !== '' && hash_equals($passA, (string)$_POST['pa'])) {
+				$bd->prepare("UPDATE usuario SET pass = ? WHERE idusuario = ?");
+				$bd->execute(array((string)$_POST['pn'], (int)$_SESSION['idusuario']));
 				print 1; // ok
 			} else {
 				print 0; // no pasa
 			}
 			break;
 		case -3041: // cambiar clave usuario			
-			$sql="update usuario set nuevo=1, pass = '".$_POST['pn']."' where idusuario=".$_SESSION['idusuario'];
-			$bd->xConsulta($sql);
+			// seguridad: parametrizado (antes se pegaba la clave al SQL: inyeccion)
+			if (isset($_POST['pn']) && is_string($_POST['pn']) && $_POST['pn'] !== '') {
+				$bd->prepare("UPDATE usuario SET nuevo = 1, pass = ? WHERE idusuario = ?");
+				$bd->execute(array((string)$_POST['pn'], (int)$_SESSION['idusuario']));
+			}
 			break;
 		
 		case -303:// load tipo usuarios
@@ -1565,7 +1569,7 @@
 				//print $sql;
 			}else{
 				//actualiza monto
-				$sql="update pedido set total=FORMAT(total+".$xarr['ImporteTotal'].",2) where idpedido=".$id_pedido;
+				$sql="update pedido set total=CAST(total+".$xarr['ImporteTotal']." AS DECIMAL(12,2)) where idpedido=".$id_pedido; // FORMAT ponia "1,680.00" y al cobrar se leia 1
 				$bd->xConsulta_NoReturn($sql);
 			}
 			//armar sql completos
@@ -1797,7 +1801,8 @@
 			$bd->xConsulta($sql);
 			break;
 		case 402://load usuarios
-			$sql="SELECT * FROM usuario WHERE idorg=".$g_ido." AND idsede=".$g_idsede." AND estado=0 and super=0";
+			// seguridad: la clave no sale al navegador (el '' AS pass pisa la columna en el JSON)
+			$sql="SELECT *, '' AS pass FROM usuario WHERE idorg=".$g_ido." AND idsede=".$g_idsede." AND estado=0 and super=0";
 			$bd->xConsulta($sql);
 			break;
 		case 4021://load usuarios repartidores
@@ -1805,11 +1810,18 @@
 			$bd->xConsulta($sql);
 			break;
 		case 403://load usuarios modificar
-			$sql="SELECT * FROM usuario WHERE idusuario=".$_POST['i'];
+			// seguridad: solo usuarios de esta sede (antes cualquier id de cualquier empresa, con su clave).
+			// La clave no sale: va una marca que ManejoBD_IUD.php?tb=usuario entiende como "no cambiar".
+			$sql="SELECT *, '*SIN_CAMBIO*' AS pass FROM usuario WHERE idusuario=".(int)$_POST['i']." AND idorg=".(int)$g_ido." AND idsede=".(int)$g_idsede." AND super=0";
 			$bd->xConsulta($sql);
 			break;
 		case 4031://resetera clave
-			$sql="update usuario set pass='123456', nuevo=0 WHERE idusuario=".$_POST['i'];
+			// seguridad: solo usuarios de esta sede y solo quien administra usuarios (admin o C2); antes cualquier id
+			// de cualquier empresa. El panel de soporte (C3) resetea en cualquier sede.
+			$accRs = isset($_SESSION['acc']) ? ',' . $_SESSION['acc'] . ',' : '';
+			$esC3 = strpos($accRs, ',C3,') !== false;
+			if (!$esC3 && (int)$_SESSION['rol'] !== 1 && strpos($accRs, ',C2,') === false) { http_response_code(403); print 0; break; }
+			$sql="update usuario set pass='123456', nuevo=0 WHERE idusuario=".(int)$_POST['i'].($esC3 ? "" : " AND idorg=".(int)$g_ido." AND idsede=".(int)$g_idsede." AND super=0");
 			$bd->xConsulta($sql);
 			break;
 		case 404:// organizacion

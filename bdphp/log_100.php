@@ -10,6 +10,7 @@
 	header('Content-Type: text/event-stream');
 	header('Cache-Control: no-cache');
 	include "ManejoBD.php";
+	require_once __DIR__ . '/_combos_reglas.php'; // combos (migracion 100): plato con opciones fuera de combos
 	$bd=new xManejoBD("restobar");
 
 	date_default_timezone_set('America/Lima');
@@ -160,7 +161,9 @@
                         $valido = (int)$bd->fetchColumn();
                     }
                     if ($valido !== 1) {
-                        echo json_encode(array('success' => false, 'error' => 'Ese plato no se puede usar dentro de este combo'));
+                        // combos (migracion 100): si el plato tiene opciones, decir cuales
+                        $msj = xComboMsjPlatoConOpciones($bd, $idref, $g_ido, $g_idsede);
+                        echo json_encode(array('success' => false, 'error' => $msj !== '' ? $msj : 'Ese plato no se puede usar dentro de este combo'));
                         exit;
                     }
                 }

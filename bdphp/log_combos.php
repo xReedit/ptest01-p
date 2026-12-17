@@ -32,7 +32,8 @@
 		switch ($op) {
 			case 'platos_autocomplete':
 				// GET ?op=platos_autocomplete&iditem=<combo>&q=<texto> -> [{value: iditem, label: descripcion, costo}]
-				// Platos activos de la sede que se pueden usar dentro del combo (no el mismo, ni un plato que ya es combo).
+				// Platos activos de la sede que se pueden usar dentro del combo (no el mismo, ni un plato que ya es combo,
+				// ni un plato con grupos de opciones activos: migracion 100, dentro de fn_combo_ref_valido).
 				$idcombo = combosId(isset($_GET['iditem']) ? $_GET['iditem'] : '');
 				$q = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
 				if ($idcombo <= 0 || $g_idsede <= 0 || $q === '' || mb_strlen($q, 'UTF-8') > COMBOS_MAX_TEXTO) {

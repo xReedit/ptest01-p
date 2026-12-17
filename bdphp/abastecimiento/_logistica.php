@@ -3,7 +3,8 @@
  * Helpers del modulo Logistica (app/logistica/). Incluir en lugar de _bootstrap.php.
  * Respuesta siempre {success, data, error}. Consultas preparadas (patron de log_compras.php).
  */
-require_once __DIR__ . '/_bootstrap.php';
+// LOG_SOLO_FUNCIONES: el asistente del POS (bdphp/asistente/acciones/centro_logistico.php) ya tiene sesion y BD; solo usa las funciones
+if (!defined('LOG_SOLO_FUNCIONES')) { require_once __DIR__ . '/_bootstrap.php'; }
 
 class ErrorUsuario extends Exception {}
 

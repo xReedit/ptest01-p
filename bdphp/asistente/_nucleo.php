@@ -10,6 +10,7 @@ if (!class_exists('AsisError')) {
 }
 
 define('ASIS_MSG_TOPE', 'Hoy ya se usó el asistente el máximo de veces. Vuelve mañana o llama a soporte.');
+define('ASIS_MSG_TOPE_USUARIO', 'Hoy ya usaste el asistente el máximo de veces. Vuelve mañana o pídeselo a un administrador.');
 define('ASIS_MSG_LLENO', 'El asistente está atendiendo a muchas personas ahora. Intenta en un minuto.');
 define('ASIS_CUPOS_MAX', 50); // techo de ASISTENTE_MAX_SIMULTANEAS: PHP-FPM tiene 60 procesos en total
 define('ASIS_ACCION_MINUTOS', 15); // una accion pendiente vence a los 15 min
@@ -38,10 +39,17 @@ function asisConfig(): array {
 		'clave'         => trim((string)$get('ASISTENTE_IA_API_KEY', '')),
 		'limite_dia'    => $entero('ASISTENTE_LIMITE_DIA', 100),
 		'limite_global' => $entero('ASISTENTE_LIMITE_GLOBAL_DIA', 3000),
+		'limite_usuario' => $entero('ASISTENTE_LIMITE_USUARIO_DIA', 40),
+		'tokens_global' => $entero('ASISTENTE_TOKENS_GLOBAL_DIA', 50000000),
 		'simultaneas'   => min(ASIS_CUPOS_MAX, $entero('ASISTENTE_MAX_SIMULTANEAS', 10)),
-		'timeout'       => 45
+		// total por mensaje (todas las vueltas). nginx corta a 60 s: techo 55
+		'timeout'       => min(55, $entero('ASISTENTE_TIMEOUT', 45)),
+		// solo openai: minimal | low | medium | high; '' = modelo sin razonamiento (no se manda)
+		'razonamiento'  => strtolower(trim((string)$get('ASISTENTE_IA_RAZONAMIENTO', 'medium'))),
+		'manual'        => __DIR__ . '/conocimiento/manual.md'
 	);
-	if ($c['proveedor'] !== 'claude' || $c['modelo'] === '' || $c['clave'] === '' || strpos($c['clave'], 'PEGA_AQUI') !== false) {
+	if (!in_array($c['razonamiento'], array('', 'minimal', 'low', 'medium', 'high'), true)) { $c['razonamiento'] = 'medium'; }
+	if (!in_array($c['proveedor'], array('claude', 'openai'), true) || $c['modelo'] === '' || $c['clave'] === '' || strpos($c['clave'], 'PEGA_AQUI') !== false) {
 		throw new AsisError('El asistente no está configurado.');
 	}
 	return $c;
@@ -104,7 +112,8 @@ function asisAccionesPermitidas(array $s): array {
 	foreach (asisAcciones() as $nombre => $def) {
 		if (isset($def['permiso']) && is_callable($def['permiso']) && $def['permiso']($s) === true) { $r[$nombre] = $def; }
 	}
-	return $r;
+	// videos acompaña a las demas: quien no tiene ninguna otra accion (mozo) sigue sin asistente
+	return array_keys($r) === array('videos') ? array() : $r;
 }
 
 // ---------------- utilidades ----------------
@@ -116,6 +125,22 @@ function asisLatin($v) {
 	if (!is_string($v)) { return $v; }
 	$t = preg_replace('/[^\x{0009}\x{000A}\x{000D}\x{0020}-\x{007E}\x{00A0}-\x{00FF}€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/u', '', $v);
 	return $t === null ? '' : $t; // null = UTF-8 invalido
+}
+
+// Texto libre que se GUARDA y el legacy pinta como HTML (nombres, pies de pagina, mensaje de la carta virtual):
+// sin < > " ` ni caracteres de control (salvo salto de linea si $multilinea). Asi una propuesta inyectada no deja
+// <img onerror=...> guardado para otros usuarios. ' y & se permiten (D'ONOFRIO, PIZZA & PASTA). null = no sirve.
+function asisTextoSeguro($v, bool $multilinea = false): ?string {
+	if (!is_string($v)) { return null; }
+	$t = trim($v);
+	$ctrl = $multilinea ? '\x00-\x09\x0B-\x1F\x7F' : '\x00-\x1F\x7F';
+	return preg_match('/[' . $ctrl . '<>"`]/', $t) ? null : $t;
+}
+
+// asisTextoSeguro en todos los textos de $v (arreglos anidados incluidos)
+function asisDatosSeguros($v): bool {
+	if (is_array($v)) { foreach ($v as $x) { if (!asisDatosSeguros($x)) { return false; } } return true; }
+	return !is_string($v) || asisTextoSeguro($v, true) !== null;
 }
 
 // "S/ 18,50" -> 18.5, "18.5" -> 18.5, 18 -> 18.0; null si no es numero >= 0.
@@ -180,14 +205,41 @@ function asisCupoTomar($bd, int $max): ?string {
 	return null;
 }
 
-// cuenta solo mensajes del usuario (rol 'user') de hoy; indices (idsede, fecha) y (fecha)
+// Cuenta los usos de hoy: mensajes del usuario (rol 'user') + lecturas de archivo (op=adjunto). Una lectura es la fila
+// 'assistant' con contenido VACIO que deja asisAdjuntoTranscribir para sus tokens (ninguna otra respuesta se guarda
+// vacia). Asi subir fotos/PDF en bucle tambien choca con el tope. Indices (idsede, fecha) y (fecha).
+define('ASIS_SQL_USO_DIA', "fecha >= CURDATE() AND (rol = 'user' OR (rol = 'assistant' AND contenido = ''))");
 function asisTopes($bd, array $s, array $cfg): void {
 	$sede = asisSedeActiva($bd, (int)$s['idsede']);
 	$limite = ($sede !== null && $sede['limite_dia'] !== null) ? $sede['limite_dia'] : (int)$cfg['limite_dia'];
-	asisQ($bd, "SELECT COUNT(*) FROM asistente_mensaje WHERE idsede = ? AND fecha >= CURDATE() AND rol = 'user'", array((int)$s['idsede']));
+	asisQ($bd, 'SELECT COUNT(*) FROM asistente_mensaje WHERE idsede = ? AND ' . ASIS_SQL_USO_DIA, array((int)$s['idsede']));
 	if ((int)$bd->fetchColumn() >= $limite) { throw new AsisError(ASIS_MSG_TOPE); }
-	asisQ($bd, "SELECT COUNT(*) FROM asistente_mensaje WHERE fecha >= CURDATE() AND rol = 'user'");
+	asisQ($bd, 'SELECT COUNT(*) FROM asistente_mensaje WHERE ' . ASIS_SQL_USO_DIA);
 	if ((int)$bd->fetchColumn() >= (int)$cfg['limite_global']) { throw new AsisError(ASIS_MSG_TOPE); }
+	// un mozo o cajero no se come el tope del local. El administrador (quien configura todo) solo tiene el del local.
+	if ((int)$s['rol'] !== 1) {
+		asisQ($bd, 'SELECT COUNT(*) FROM asistente_mensaje WHERE idsede = ? AND idusuario = ? AND ' . ASIS_SQL_USO_DIA, array((int)$s['idsede'], (int)$s['idusuario']));
+		if ((int)$bd->fetchColumn() >= (int)$cfg['limite_usuario']) { throw new AsisError(ASIS_MSG_TOPE_USUARIO); }
+	}
+	// freno de gasto real: un mensaje puede pesar mucho mas que otro (archivos, varias vueltas)
+	asisQ($bd, 'SELECT IFNULL(SUM(tokens_entrada + tokens_salida), 0) FROM asistente_mensaje WHERE fecha >= CURDATE()', array());
+	if ((int)$bd->fetchColumn() >= (int)$cfg['tokens_global']) {
+		error_log('asistente: tope global de tokens del dia alcanzado');
+		throw new AsisError(ASIS_MSG_TOPE);
+	}
+}
+
+// CALL a un procedimiento: consume todos sus resultados (si no, la siguiente consulta falla) y devuelve las filas del
+// ultimo SELECT. Corre dentro de la transaccion del asistente: los procedimientos usados no hacen COMMIT.
+function asisCall($bd, string $sql, array $params = array()): array {
+	asisQ($bd, $sql, $params);
+	$filas = array();
+	do {
+		$r = $bd->stmt->get_result();
+		if ($r) { $filas = $r->fetch_all(MYSQLI_ASSOC); }
+	} while ($bd->stmt->more_results() && $bd->stmt->next_result());
+	if ($bd->stmt->errno) { throw new Exception('asistente SQL: ' . $bd->stmt->error); }
+	return $filas;
 }
 
 // ---------------- historial ----------------
